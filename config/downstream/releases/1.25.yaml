@@ -23,7 +23,7 @@ branches:
   tekton-caches:
     upstream: release-v0.4.x
   tekton-kueue:
-    upstream: release-v0.4.x
+    upstream: release-v0.5.x
   tektoncd-chains:
     upstream: release-v0.30.x
   tektoncd-cli:
