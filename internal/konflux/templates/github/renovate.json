@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "baseBranches": {{ .BaseBranches | toJson }},
+  "baseBranchPatterns": {{ .BaseBranches | toJson }},
   "extends": [
     "github>konflux-ci/mintmaker-presets:refresh-rpm-lockfiles"
   ],
