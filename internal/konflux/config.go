@@ -100,6 +100,7 @@ type Release struct {
 	ImagePrefix       string            `json:"image-prefix" yaml:"image-prefix"`
 	ImageSuffix       string            `json:"image-suffix" yaml:"image-suffix"`
 	CodeFreeze        bool              `json:"code-freeze" yaml:"code-freeze"`
+	AdvisoryType      string            `json:"advisory-type" yaml:"advisory-type"`
 	DockerFileOptions DockerFileOptions `json:"docker-file-options" yaml:"docker-file-options"`
 }
 

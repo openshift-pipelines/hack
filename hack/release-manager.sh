@@ -12,6 +12,7 @@ DEFAULT_ACTION="update-upstream-versions"
 DEFAULT_VERSION="next"
 ACTION=""
 VERSION=""
+ADVISORY_TYPE="${ADVISORY_TYPE:-}"
 
 
 help() {
@@ -28,6 +29,7 @@ Required Flags:
   --version, -v       Version to operate on (e.g., 1.23.0)
 
 Optional Flags:
+  --advisory-type            Advisory type for the release (RHEA, RHSA, RHBA). Default: RHEA
   --env, --environment, -e   Target environment (optional)
   --help, -h                 Show this help message and exit
 
@@ -67,6 +69,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --version | -v)
       VERSION="$2"
+      shift 2
+      ;;
+    --advisory-type)
+      ADVISORY_TYPE="$2"
       shift 2
       ;;
     --help|-h)
