@@ -76,6 +76,12 @@ function create-new-patch() {
   fi
   echo "next tag: $next_version"
   yq -i e ".release-tag = \"$next_version\"" "${RELEASE_YAML}"
+
+  # Set advisory type if provided (RHEA for GA, RHSA/RHBA for patches)
+  if [[ -n "${ADVISORY_TYPE:-}" ]]; then
+    echo "Setting advisory-type to ${ADVISORY_TYPE}"
+    yq -i ".\"advisory-type\" = \"${ADVISORY_TYPE}\"" "${RELEASE_YAML}"
+  fi
 }
 
 function update-upstream-versions() {

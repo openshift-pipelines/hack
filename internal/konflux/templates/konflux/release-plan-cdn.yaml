@@ -17,7 +17,7 @@ spec:
     releaseNotes:
       references:
         - "https://docs.redhat.com/en/documentation/red_hat_openshift_pipelines"
-      type: "RHEA"
+      type: "{{ if .Release.AdvisoryType }}{{ .Release.AdvisoryType }}{{ else }}RHEA{{ end }}"
       solution: |
         Red Hat OpenShift Pipelines is a cloud-native, continuous integration and
         continuous delivery (CI/CD) solution based on Kubernetes resources.

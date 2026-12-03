@@ -32,6 +32,15 @@ on:
           Downstream Release Version. Eg: "1.22", "1.23", "next"
         required: true
         type: string
+      advisory-type:
+        description: 'Advisory type for the release (RHEA for GA, RHSA/RHBA for patches)'
+        required: false
+        type: choice
+        options:
+          - RHEA
+          - RHSA
+          - RHBA
+        default: RHEA
 
 permissions:
   contents: write
@@ -44,6 +53,7 @@ jobs:
       # NOTE: in case of update, the defaults here are also specified in the run-name
       ACTION: ${{ inputs.action || 'update-upstream-versions' }}
       VERSION: ${{ inputs.version || 'next' }}
+      ADVISORY_TYPE: ${{ inputs.advisory-type || 'RHEA' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -60,7 +70,8 @@ jobs:
         run: |
           ./hack/release-manager.sh \
             --action "$ACTION" \
-            --version "$VERSION" 
+            --version "$VERSION" \
+            --advisory-type "$ADVISORY_TYPE"
 
       - name: Create Pull Request
         id: create_pr
