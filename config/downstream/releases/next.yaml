@@ -15,19 +15,19 @@ branches:
   tekton-assist:
     upstream: release-v0.1.x
   tekton-caches:
-    upstream: release-v0.4.x
+    upstream: release-v0.3.x
   tekton-kueue:
-    upstream: release-v0.4.x
+    upstream: release-v0.5.x
   tektoncd-chains:
     upstream: release-v0.30.x
   tektoncd-cli:
     upstream: release-v0.47.x
   tektoncd-hub:
-    upstream: release-v1.24.8
+    upstream: release-v1.24.9
   operator:
     upstream: main
   tektoncd-pipeline:
-    upstream: release-v1.18.x
+    upstream: release-v1.19.x
   tektoncd-pruner:
     upstream: release-v0.4.x
   tektoncd-results:
@@ -45,5 +45,5 @@ branches:
   pipelines-multikueue-plugin:
     upstream: release-v0.1.x
   tekton-scheduler:
-    upstream: release-v0.4.x
+    upstream: release-v0.5.x
 release-tag: next
