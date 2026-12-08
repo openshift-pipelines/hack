@@ -1,6 +1,6 @@
 version: "1.24"
 image-suffix: -rhel9
-release-tag: 1.24.4
+release-tag: 1.24.5
 code-freeze: false
 docker-file-options:
   args:
@@ -44,3 +44,4 @@ branches:
     upstream: release-v0.81.x
   tektoncd-hub:
     upstream: release-v1.24.2
+advisory-type: RHEA
