@@ -12,6 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: {{ "${{ steps.set-matrix.outputs.matrix }}" }}
+      has-branches: {{ "${{ steps.set-matrix.outputs.has-branches }}" }}
     steps:
       - name: Get branches matching pattern
         id: set-matrix
