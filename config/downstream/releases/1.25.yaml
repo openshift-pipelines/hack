@@ -36,3 +36,4 @@ branches:
     upstream: release-v0.21.x
   tektoncd-triggers:
     upstream: release-v0.38.x
+code-freeze: true
