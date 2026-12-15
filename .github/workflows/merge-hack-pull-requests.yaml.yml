@@ -5,6 +5,10 @@ on:
     - cron: '0 * * * *'
   workflow_dispatch:
 
+concurrency:
+  group: downstream-hack-merge-and-eol-rename
+  cancel-in-progress: false
+
 permissions:
   contents: read
   issues: write
@@ -57,6 +61,11 @@ jobs:
             fi
 
             while read -r p base labels; do
+              if [[ "$base" == x-release-v* ]]; then
+                echo "Skipping PR #$p in $REPO (base $base is an EOL branch)"
+                gh pr merge "$p" -R "$REPO" --disable-auto || true
+                continue
+              fi
               if [[ " $FROZEN_BRANCHES " == *" $base "* ]]; then
                 echo "Skipping PR #$p in $REPO (base $base is code-frozen)"
                 gh pr merge "$p" -R "$REPO" --disable-auto || true

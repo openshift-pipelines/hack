@@ -1,0 +1,132 @@
+---
+name: EOL Downstream Release
+run-name: EOL ${{ inputs.version }}${{ inputs.dry_run && ' (dry run)' || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Downstream release version to retire (X.Y)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Print the plan without changing files or branches'
+        required: true
+        type: boolean
+        default: true
+
+concurrency:
+  group: eol-version-${{ inputs.version }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  eol-version:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Validate apply source
+        if: ${{ inputs.dry_run == false }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" != "refs/heads/main" ]]; then
+            echo "Apply mode must be dispatched from refs/heads/main (got ${GITHUB_REF})" >&2
+            exit 1
+          fi
+
+      - name: Install yq
+        run: |
+          YQ_VERSION="v4.52.4"
+          YQ_SHA256="0c4d965ea944b64b8fddaf7f27779ee3034e5693263786506ccd1c120f184e8c"
+          wget -q "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64" -O /tmp/yq
+          echo "$YQ_SHA256  /tmp/yq" | sha256sum --check --strict
+          sudo mv /tmp/yq /usr/local/bin/yq
+          sudo chmod +x /usr/local/bin/yq
+
+      - name: Plan EOL actions
+        env:
+          GH_TOKEN: ${{ secrets.OPENSHIFT_PIPELINES_ROBOT }}
+        run: |
+          set -euo pipefail
+          ./hack/eol-version.sh plan "$VERSION"
+
+      - name: Prepare local EOL changes
+        if: ${{ inputs.dry_run == false }}
+        run: |
+          set -euo pipefail
+          ./hack/eol-version.sh prepare "$VERSION"
+
+      - name: Create EOL pull request
+        id: create_pr
+        if: ${{ inputs.dry_run == false }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name openshift-pipelines-bot
+          git config user.email pipelines-extcomm@redhat.com
+
+          BASE_BRANCH=${GITHUB_REF#refs/heads/}
+          SOURCE_BRANCH="actions/${BASE_BRANCH}/eol-v${VERSION}"
+          git checkout -b "$SOURCE_BRANCH"
+          git add -A config/downstream/releases config/release .konflux
+
+          if [[ -z $(git status --porcelain --untracked-files=no) ]]; then
+            echo "No local changes to propose"
+            exit 0
+          fi
+
+          git commit -F- <<EOF
+            [bot:${VERSION}] Retire downstream release
+          EOF
+          git push -f origin "$SOURCE_BRANCH"
+
+          if [[ "$(gh pr list --base "$BASE_BRANCH" --head "$SOURCE_BRANCH" --json url --jq 'length')" == "0" ]]; then
+            PR_URL=$(gh pr create \
+              -B "$BASE_BRANCH" \
+              -H "$SOURCE_BRANCH" \
+              --label automated \
+              --title "[bot:${VERSION}] Retire downstream release" \
+              --body "$(cat <<EOF
+          ## Summary
+          - Archive \`config/downstream/releases/${VERSION}.yaml\`
+          - Archive \`config/release/${VERSION}/\` when present
+          - Delete generated Konflux objects for \`${VERSION}\`
+          - Leave \`.konflux/multicluster-proxy-aae\` and \`.konflux/syncer-service\` untouched
+
+          Downstream branches are renamed from \`release-v${VERSION}.x\` to \`x-release-v${VERSION}.x\` after this pull request merges and active Konflux generation has finished.
+
+          Repository removal does not guarantee deletion of existing ReleasePlanAdmissions, ReleasePlans, Applications, or Components in the live Konflux cluster. Manual cluster-side verification or cleanup may be required.
+          EOF
+            )")
+          else
+            PR_URL=$(gh pr list --base "$BASE_BRANCH" --head "$SOURCE_BRANCH" --json url --jq '.[0].url')
+          fi
+          echo "url=${PR_URL}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate summary
+        if: ${{ always() }}
+        env:
+          PR_URL: ${{ steps.create_pr.outputs.url }}
+        run: |
+          {
+            echo "## EOL ${VERSION}"
+            echo ""
+            echo "**Dry run:** ${DRY_RUN}"
+            if [[ -n "${PR_URL}" ]]; then
+              echo ""
+              echo "Pull request: ${PR_URL}"
+            fi
+            echo ""
+            echo "Repository cleanup does not guarantee deletion of existing objects in the live Konflux cluster. Manual verification or cleanup may be required."
+          } >> "$GITHUB_STEP_SUMMARY"
