@@ -8,7 +8,13 @@ on:
   push:
     branches:
       - 'main'
-  workflow_dispatch: # Manual workflow trigger
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Include this release even if it is code-frozen. release-code-freeze sets this when initiating a freeze.'
+        required: false
+        type: string
+        default: ''
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -22,15 +28,29 @@ jobs:
         uses: actions/checkout@v6
       - id: set-matrix
         name: set-matrix
+        env:
+          FORCE_VERSION: ${{ github.event.inputs.version }}
         run: |
-          # A release under code-freeze is excluded from the matrix entirely, so no
-          # konflux config is regenerated for it. The freeze is lifted through the
-          # release-code-freeze workflow, which is deliberately not gated on this.
+          # Frozen releases are skipped so later pushes do not regenerate them.
+          # Initiating a freeze is ungated: release-code-freeze dispatches this
+          # workflow with `version`, and that release is included even though
+          # code-freeze is already true. Lifting a freeze needs no bypass; the
+          # flag is false again, so the release is included on the next push.
+          set -euo pipefail
+          if [[ -n "${FORCE_VERSION}" && ! "${FORCE_VERSION}" =~ ^[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: version must be X.Y (e.g. 1.24)"
+            exit 1
+          fi
+          if [[ -n "${FORCE_VERSION}" && ! -f "config/downstream/releases/${FORCE_VERSION}.yaml" ]]; then
+            echo "ERROR: release config not found: config/downstream/releases/${FORCE_VERSION}.yaml"
+            exit 1
+          fi
+
           SKIPPED=()
           ACTIVE=()
           for f in config/downstream/releases/*.yaml; do
             version=$(basename "$f" .yaml)
-            if [[ "$(yq e '.code-freeze // false' "$f")" == "true" ]]; then
+            if [[ "$(yq e '.code-freeze // false' "$f")" == "true" && "${version}" != "${FORCE_VERSION}" ]]; then
               SKIPPED+=("$version")
               continue
             fi
@@ -45,6 +65,10 @@ jobs:
             echo "## Generate konflux configurations"
             echo ""
             echo "**Generating for:** ${ACTIVE[*]:-(none)} main"
+            if [[ -n "${FORCE_VERSION}" ]]; then
+              echo ""
+              echo "**Ungated for code-freeze initiation:** ${FORCE_VERSION}"
+            fi
             if [[ ${#SKIPPED[@]} -gt 0 ]]; then
               echo ""
               echo "**Skipped (code-freeze):** ${SKIPPED[*]}"
