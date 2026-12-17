@@ -1,0 +1,85 @@
+---
+name: EOL Downstream Branch Rename
+run-name: EOL rename ${{ github.event.pull_request.head.ref }}
+
+on:
+  pull_request:
+    types:
+      - closed
+    branches:
+      - main
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  rename-branches:
+    if: ${{ github.event.pull_request.merged == true && startsWith(github.event.pull_request.head.ref, 'actions/main/eol-v') }}
+    concurrency:
+      group: downstream-hack-merge-and-eol-rename
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.OPENSHIFT_PIPELINES_ROBOT }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+    steps:
+      - name: Checkout merge commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+
+      - name: Install yq
+        run: |
+          YQ_VERSION="v4.52.4"
+          YQ_SHA256="0c4d965ea944b64b8fddaf7f27779ee3034e5693263786506ccd1c120f184e8c"
+          wget -q "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64" -O /tmp/yq
+          echo "$YQ_SHA256  /tmp/yq" | sha256sum --check --strict
+          sudo mv /tmp/yq /usr/local/bin/yq
+          sudo chmod +x /tmp/yq
+
+      - name: Validate cleanup and derive version
+        run: |
+          set -euo pipefail
+          if [[ ! "$HEAD_REF" =~ ^actions/main/eol-v([0-9]+\.[0-9]+)$ ]]; then
+            echo "Unexpected EOL pull request branch: $HEAD_REF" >&2
+            exit 1
+          fi
+          VERSION="${BASH_REMATCH[1]}"
+          ACTIVE_RELEASE="config/downstream/releases/${VERSION}.yaml"
+          ARCHIVED_RELEASE="config/downstream/releases/archived/${VERSION}.yaml"
+          if [[ -f "$ACTIVE_RELEASE" ]]; then
+            echo "Cleanup is not present on the merge commit: ${ACTIVE_RELEASE} still exists" >&2
+            exit 1
+          fi
+          if [[ ! -f "$ARCHIVED_RELEASE" ]]; then
+            echo "Archived release config not found on the merge commit: ${ARCHIVED_RELEASE}" >&2
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+        id: derive_version
+
+      - name: Wait for active Konflux generation
+        run: |
+          set -euo pipefail
+          while [[ "$(gh run list \
+            --workflow generate-konflux.yaml \
+            --limit 1000 \
+            --json status \
+            --jq '[.[] | select(.status != "completed")] | length')" != "0" ]]; do
+            echo "Waiting for active Generate konflux configurations runs to finish..."
+            gh run list \
+              --workflow generate-konflux.yaml \
+              --limit 1000 \
+              --json databaseId,status,displayTitle \
+              --jq '.[] | select(.status != "completed") | [.databaseId, .status, .displayTitle] | @tsv'
+            sleep 30
+          done
+
+      - name: Rename downstream branches
+        env:
+          GH_TOKEN: ${{ secrets.OPENSHIFT_PIPELINES_ROBOT }}
+          VERSION: ${{ steps.derive_version.outputs.version }}
+        run: |
+          set -euo pipefail
+          ./hack/eol-version.sh rename-branches "$VERSION"
