@@ -43,4 +43,4 @@ branches:
     upstream: release-v0.1.x
   operator:
     upstream: release-v0.80.x
-advisory-type: RHEA
+advisory-type: RHSA
