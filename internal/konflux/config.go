@@ -53,6 +53,7 @@ type Repository struct {
 	PrefetchInput    string   `json:"prefetch-input" yaml:"prefetch-input"`
 	MinVersion       string   `json:"min-version" yaml:"min-version"`
 	MaxVersion       string   `json:"max-version" yaml:"max-version"`
+	RetiredIndexes   []string `yaml:"retired-indexes,omitempty"`
 }
 type Branch struct {
 	Name           string
