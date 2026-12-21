@@ -1,5 +1,5 @@
 version: 1.23
-release-tag: 1.23.5
+release-tag: 1.23.6
 image-suffix: "-rhel9"
 code-freeze: false
 docker-file-options:
@@ -43,3 +43,4 @@ branches:
     upstream: release-v0.1.x
   operator:
     upstream: release-v0.80.x
+advisory-type: RHEA
