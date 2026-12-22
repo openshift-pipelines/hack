@@ -38,6 +38,14 @@ on:
 permissions:
   contents: read
 
+# One lock for the whole run, shared with component-monitor.yaml: the build
+# copies Component Monitor's live data.json into the site, so building and
+# deploying must not interleave with a Component Monitor deploy (otherwise an
+# older copy can overwrite fresher data). PR runs only test, under their own key.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('its-dashboard-pr-{0}', github.ref) || 'pages' }}
+  cancel-in-progress: false
+
 jobs:
   test:
     if: github.event_name == 'pull_request' || github.event_name == 'push'
@@ -86,9 +94,6 @@ jobs:
       contents: read
       pages: write
       id-token: write
-    concurrency:
-      group: pages
-      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
