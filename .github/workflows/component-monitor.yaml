@@ -16,6 +16,9 @@
 #      - RESULTS_HOST: e.g. tekton-results-tekton-results.apps.kflux-prd-rh02.0fk9.p1.openshiftapps.com
 #   4. GITHUB_TOKEN is automatically provided by GitHub Actions.
 #
+# Runs every 15 minutes, started by dashboard-ticker.yaml (GitHub's own cron
+# below fires far less often and is only a fallback).
+#
 # Cron runs only on the default branch. Manual dispatch works from any branch
 # via the Actions tab "Use workflow from" dropdown.
 

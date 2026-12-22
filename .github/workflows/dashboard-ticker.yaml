@@ -1,0 +1,49 @@
+# Dashboard Ticker - keeps the ITS and Component Monitor data fresh
+#
+# GitHub's cron is best effort and drops most runs at short intervals: the
+# */5 ITS schedule fired once in 10 hours, the */15 Component Monitor one every
+# 3 to 11 hours. This workflow instead runs its-dashboard/ticker.sh, which
+# starts its-dashboard.yaml every 5 minutes and component-monitor.yaml every
+# 15, one at a time (they share the "pages" lock), for about 5.5 hours, just
+# under the 6-hour job limit. Then it starts its own next run, so the loop is
+# continuous. The hourly schedule restarts the loop if that chain ever breaks.
+#
+# This keeps one runner busy all the time (free for public repos).
+# To pause the refreshes, disable this workflow (Actions > Dashboard Ticker >
+# "..." > Disable workflow); cancelling a run only stops it until the next
+# hourly schedule.
+
+name: Dashboard Ticker
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write # start workflow runs
+  contents: read
+
+# One loop at a time: a run started while one is looping waits as pending
+# (a newer pending run replaces an older one, which then shows as cancelled).
+concurrency:
+  group: dashboard-ticker
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      REF: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Refresh dashboards (ITS every 5 min, Component Monitor every 15)
+        run: its-dashboard/ticker.sh
+        env:
+          DURATION_MINUTES: 330
+      - name: Start the next loop
+        if: ${{ !cancelled() }}
+        run: gh workflow run dashboard-ticker.yaml --ref "$REF"

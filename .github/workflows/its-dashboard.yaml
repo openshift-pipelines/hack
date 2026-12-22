@@ -4,11 +4,13 @@
 #   https://openshift-pipelines.github.io/hack/                     ITS Monitor
 #   https://openshift-pipelines.github.io/hack/component-monitor/   Component Monitor (a tab in it)
 #
-# Every 5 minutes (and on "Run workflow", which the dashboard's "Refresh now"
-# button links to) it fetches the Konflux check runs for every stream with this
-# workflow's GITHUB_TOKEN, writes its-data.json and redeploys the site. Viewers
-# then need no GitHub token and hit no API rate limits; Live mode in the page
-# is optional and uses the viewer's own token.
+# Every 5 minutes (started by dashboard-ticker.yaml, since GitHub's own cron
+# fires far less often; the schedule below is only a fallback) and on "Run
+# workflow", which the dashboard's "Refresh now" button links to, it fetches
+# the Konflux check runs for every stream with this workflow's GITHUB_TOKEN,
+# writes its-data.json and redeploys the site. Viewers then need no GitHub
+# token and hit no API rate limits; Live mode in the page is optional and uses
+# the viewer's own token.
 #
 # The repo has one Pages site, and each deploy replaces all of it. This workflow
 # and component-monitor.yaml therefore build the same full site with
@@ -89,6 +91,9 @@ jobs:
 
   deploy:
     needs: build
+    # Explicit, because on schedule and dispatch the skipped test job would
+    # otherwise skip this one too (GitHub propagates "skipped" down the chain).
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
