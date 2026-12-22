@@ -1,7 +1,7 @@
 // GitHub data loading, shared by the browser (live mode) and
 // generate-data.mjs (the snapshot published every 5 minutes by the
 // ITS Dashboard workflow). `gh(path)` is an authenticated GET returning JSON.
-import { releaseBranchesFromRefs, streamFromBranch, failedTasksFromText } from './model.js';
+import { releaseBranchesFromRefs, streamFromBranch, failedTasksFromText, parseOperatorVersions } from './model.js';
 
 /** Keep only the check-run fields the dashboard uses (the long task table in
  * output.text is reduced to its failed tasks). */
@@ -41,6 +41,13 @@ export async function listIndexCommits(gh, cfg, branch) {
   return (await gh(`/repos/${cfg.operatorRepo}/commits?${q}`)).map(trimCommit);
 }
 
+/** versions.current / previous / channel from the operator's project.yaml on a branch. */
+export async function getOperatorVersions(gh, cfg, branch) {
+  const d = await gh(`/repos/${cfg.operatorRepo}/contents/project.yaml?ref=${encodeURIComponent(branch)}`);
+  const bytes = Uint8Array.from(atob((d.content || '').replace(/\s/g, '')), (c) => c.charCodeAt(0));
+  return parseOperatorVersions(new TextDecoder().decode(bytes));
+}
+
 export async function getCommit(gh, cfg, sha) {
   return trimCommit(await gh(`/repos/${cfg.operatorRepo}/commits/${sha}`));
 }
@@ -66,7 +73,8 @@ export async function buildSnapshot(gh, cfg, { runsPerStream = 3, now = () => ne
     try {
       const commits = await listIndexCommits(gh, cfg, s.branch);
       for (const c of commits.slice(0, runsPerStream)) runs[c.sha] = await listCheckRuns(gh, cfg, c.sha);
-      return { branch: s.branch, commits, error: null };
+      const versions = await getOperatorVersions(gh, cfg, s.branch).catch(() => null);
+      return { branch: s.branch, commits, versions, error: null };
     } catch (e) {
       return { branch: s.branch, commits: [], error: e.message };
     }

@@ -396,3 +396,13 @@ a.failed-step:hover > span:not(.more) { text-decoration: underline; }
 .attempts-list .failed-step { display: flex; margin-top: 2px; }
 .attempts-list .task-name { font-family: var(--mono); font-size: 12px; }
 .attempts-list li.summary-task { opacity: 0.65; }
+
+/* Test profile tags: cluster shape on the OCP row, upgrade path on upgrade cells. */
+.tags { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 3px; }
+.tag {
+  display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 10.5px; line-height: 16px; font-weight: 600;
+  background: var(--surface-2); color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--ring); white-space: nowrap;
+}
+.tag.up { font-weight: 500; font-variant-numeric: tabular-nums; }
+.tag.warn { background: var(--tint-warning, rgba(251, 179, 21, 0.09)); color: var(--ink); box-shadow: inset 0 0 0 1px rgba(251, 179, 21, 0.5); }
+th[scope="row"] .tags { margin: 2px 0 1px; flex-wrap: nowrap; }

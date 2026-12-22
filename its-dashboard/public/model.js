@@ -372,3 +372,56 @@ export function timeAgo(iso, now = Date.now()) {
   if (h < 48) return `${h}h ago`;
   return `${Math.round(h / 24)}d ago`;
 }
+
+// ---------------------------------------------------------------------------
+// Test profile: what each scenario runs against. Mirrors the rules in the
+// operator's .konflux/tekton/{acceptance,upgrade}-test[-ginkgo]-pipeline.yaml
+// (task extract-ocp-version and, for upgrades, derive-channels).
+// ---------------------------------------------------------------------------
+
+/** versions.current / previous / channel from the operator's project.yaml text. */
+export function parseOperatorVersions(text) {
+  const block = /^versions:[ \t]*\r?\n((?:[ \t]+.*\r?\n?)+)/m.exec(text || '');
+  if (!block) return null;
+  const get = (k) => (new RegExp(`^[ \\t]+${k}:[ \\t]*["']?([^\\s"'#]+)`, 'm').exec(block[1]) || [])[1] || null;
+  const current = get('current');
+  return current ? { current, previous: get('previous'), channel: get('channel') } : null;
+}
+
+const minorOf = (v) => (/^(\d+)\.(\d+)/.exec(v || '') || []).slice(1, 3).join('.');
+
+/**
+ * Cluster shape and upgrade path of one scenario on one OCP version.
+ *   arch     odd OCP minor -> arm64, even -> amd64; the OCP 5.x *-arm64
+ *            scenario forces arm64 (CLUSTER_ARCH_OVERRIDE)
+ *   fips     on for OCP minors <= 20 (the pipelines only look at the minor);
+ *            off for that forced arm64 shape (FIPS_OVERRIDE=false)
+ *   upgrade  (upgrade scenarios) even OCP minor: minor upgrade from the
+ *            previous channel; odd: z-stream within the channel when it has a
+ *            released head (project.yaml previous is the same minor), else
+ *            minor. Only release-vX.Y.x streams have a derivable source;
+ *            next/nightly need PRE_UPGRADE_CHANNEL set on the scenario.
+ */
+export function testProfile(ocp, column, { versions = null, release = false } = {}) {
+  const [maj, min] = ocp.split('.').map(Number);
+  const forced = maj >= 5 && /-arm64$/.test(column);
+  const arch = forced || min % 2 === 1 ? 'arm64' : 'amd64';
+  const profile = { arch, archForced: forced, fips: !forced && min <= 20 };
+  if (!/^upgrade-tests/.test(column)) return profile;
+  const cur = versions?.current;
+  const curMinor = minorOf(cur);
+  if (!release) {
+    profile.upgrade = { kind: 'none' };
+    return profile;
+  }
+  if (!cur || !curMinor) {
+    profile.upgrade = { kind: 'unknown' };
+    return profile;
+  }
+  const released = minorOf(versions.previous) === curMinor;
+  const [cm, cn] = curMinor.split('.').map(Number);
+  profile.upgrade = min % 2 === 1 && released
+    ? { kind: 'z-stream', from: versions.previous, to: cur }
+    : { kind: 'minor', from: `${cm}.${cn - 1}`, to: cur };
+  return profile;
+}
