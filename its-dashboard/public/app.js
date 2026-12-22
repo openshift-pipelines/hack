@@ -1,6 +1,6 @@
 import { CONFIG } from './config.js';
 import * as M from './model.js';
-import { listStreams, listIndexCommits, getCommit, listCheckRuns } from './github.js';
+import { listStreams, listIndexCommits, getCommit, listCheckRuns, getOperatorVersions } from './github.js';
 import { esc, safeUrl, short, ICONS, ICON_FOR, icon, toast } from './ui.js';
 import { initComponents, showComponents, currentRelease } from './components.js';
 
@@ -104,6 +104,7 @@ function selectedSha(stream) {
 async function loadStream(stream) {
   try {
     stream.commits = await listIndexCommits(gh, CONFIG, stream.branch);
+    stream.versions = await getOperatorVersions(gh, CONFIG, stream.branch).catch(() => stream.versions || null);
     const pinned = state.pinnedSha[stream.id];
     if (pinned && !stream.commits.some((c) => c.sha.startsWith(pinned))) {
       // A commit from the URL that is not in the recent list.
@@ -139,6 +140,7 @@ async function loadSnapshot() {
   state.streams = (snap.streams || []).map((s) => ({
     ...M.streamFromBranch(s.branch),
     commits: s.commits,
+    versions: s.versions || null,
     error: s.error ? new Error(s.error) : null,
   }));
   for (const s of state.streams) {
@@ -390,6 +392,7 @@ function cardHTML(stream, matrix, now) {
           <a class="sha" href="${esc(commitUrl)}" target="_blank" rel="noopener">${esc(short(sha))}</a>
           <span class="msg" title="${esc(commit.message)}">${esc(commit.message)}</span>
           <span class="meta">pushed ${esc(M.timeAgo(commit.date, now))}${commit.author ? ` by ${esc(commit.author)}` : ''}</span>
+          ${stream.versions?.current ? `<span class="badge" title="Operator version in project.yaml (${esc(stream.versions.channel || '')})">operator ${esc(stream.versions.current)}</span>` : ''}
         </div>` : ''}
       </div>
       <div class="card-tools">
@@ -435,12 +438,29 @@ function rowHasProblem(r) {
 
 function rowHTML(stream, sha, commit, r, columns, now) {
   const appUrl = r.application ? `${CONFIG.konfluxUI}/ns/${CONFIG.namespace}/applications/${r.application}` : null;
-  const th = `<th scope="row"><span class="ocp">${esc(r.ocp)}</span>${appUrl ? `<a class="ocp-sub" href="${esc(appUrl)}" target="_blank" rel="noopener" title="${esc(r.application)}">app ↗</a>` : ''}</th>`;
+  const p = M.testProfile(r.ocp, 'acceptance-tests-amd64', profileCtx(stream));
+  const shape = `<span class="tags"><span class="tag" title="Hosted cluster compute architecture: odd OCP minors run on arm64, even on amd64">${p.arch}</span>${p.fips ? '<span class="tag" title="Cluster provisioned in FIPS mode (OCP 4.20 and older)">FIPS</span>' : ''}</span>`;
+  const th = `<th scope="row"><span class="ocp">${esc(r.ocp)}</span>${shape}${appUrl ? `<a class="ocp-sub" href="${esc(appUrl)}" target="_blank" rel="noopener" title="${esc(r.application)}">app ↗</a>` : ''}</th>`;
   const build = r.build
     ? cellHTML(stream, sha, commit, r, { key: 'build', label: 'Index build' }, r.build, now, 'build-col')
     : `<td class="build-col"><div class="cell"><span class="chip ph">${icon('pending')}No build</span></div></td>`;
   const tests = columns.map((c) => cellHTML(stream, sha, commit, r, c, r.tests[c.key], now)).join('');
   return `<tr>${th}${build}${tests}</tr>`;
+}
+
+const profileCtx = (stream) => ({ versions: stream.versions, release: /^\d+-\d+$/.test(stream.suffix) });
+
+/** Tags under a test cell: upgrade path, and the arch when a scenario forces it. */
+function profileTagsHTML(stream, row, column) {
+  if (column.key === 'build') return '';
+  const p = M.testProfile(row.ocp, column.key, profileCtx(stream));
+  const tags = [];
+  if (p.archForced) tags.push(`<span class="tag" title="This scenario forces the cluster architecture">${p.arch}${p.fips ? '' : ' · no FIPS'}</span>`);
+  const u = p.upgrade;
+  if (u?.kind === 'z-stream') tags.push(`<span class="tag up" title="Expected upgrade path: odd OCP minor, and pipelines-${esc(u.to.split('.').slice(0, 2).join('.'))} is released, so a z-stream upgrade within the channel (from project.yaml versions.previous)">z-stream ${esc(u.from)} → ${esc(u.to)}</span>`);
+  else if (u?.kind === 'minor') tags.push(`<span class="tag up" title="Expected upgrade path: minor upgrade from the previous channel pipelines-${esc(u.from)} (even OCP minor, or the target channel is not released yet)">minor ${esc(u.from)} → ${esc(u.to)}</span>`);
+  else if (u?.kind === 'none') tags.push('<span class="tag warn" title="next/nightly have no released predecessor: the upgrade pipeline fails in derive-channels unless the scenario sets PRE_UPGRADE_CHANNEL">no upgrade source</span>');
+  return tags.length ? `<span class="tags">${tags.join('')}</span>` : '';
 }
 
 function cellHTML(stream, sha, commit, row, column, cell, now, extraClass = '') {
@@ -480,7 +500,7 @@ function cellHTML(stream, sha, commit, row, column, cell, now, extraClass = '') 
 
   const failedStep = cell.status === 'fail' ? failedStepHTML(cell.failedTasks, key, 0) : '';
   return `<td class="${cls}"><div class="cell">
-      <div class="cell-main">${chip}<span class="cell-meta">${esc(meta)}</span>${failedStep}</div>
+      <div class="cell-main">${chip}<span class="cell-meta">${esc(meta)}</span>${failedStep}${profileTagsHTML(stream, row, column)}</div>
       <div class="cell-actions">${attempts}${rerunBtn}</div>
     </div></td>`;
 }

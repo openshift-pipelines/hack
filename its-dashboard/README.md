@@ -24,6 +24,13 @@ Contract scenarios on each OCP version.
   summary task that fails whenever a test failed (`summaryTasks` in
   `config.js`) is left out. One task links to its logs; several open a list
   with a log link per task
+- Test profile tags, derived the same way as the operator's test pipelines
+  (`.konflux/tekton/*-test[-ginkgo]-pipeline.yaml`): each OCP row shows the
+  cluster architecture (odd OCP minor → arm64, even → amd64) and FIPS (OCP ≤
+  4.20); each upgrade cell shows the expected upgrade path, from the operator's
+  `project.yaml` versions (odd minor and a released channel → `z-stream
+  1.24.4 → 1.24.5`, otherwise `minor 1.23 → 1.24.5`; next/nightly → no
+  upgrade source)
 - A commit picker to look at older index commits; links can be shared (`#s=release-v1.23.x&c=<sha>`)
 - **Rerun ↗**: opens the run in Konflux to rerun that one scenario (see below)
 

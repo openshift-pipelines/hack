@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import {
   buildMatrix, classifyRun, parseBuildRun, parseTestRun,
   streamFromBranch, releaseBranchesFromRefs, columnMeta, konfluxRunUrl, failedTasksFromText, summarizeFailedTasks,
+  parseOperatorVersions, testProfile,
 } from '../public/model.js';
 import { buildSnapshot } from '../public/github.js';
 
@@ -233,6 +234,30 @@ test('konfluxRunUrl', () => {
   assert.equal(konfluxRunUrl('https://github.com/o/r/runs/1', 'app-1', cfg), 'https://github.com/o/r/runs/1', 'non-Konflux URL kept');
   assert.equal(konfluxRunUrl('https://ui/ns/tenant/pipelinerun/run-abc', null, cfg), 'https://ui/ns/tenant/pipelinerun/run-abc', 'no app: keep original');
   assert.equal(konfluxRunUrl(null, 'app', cfg), null);
+});
+
+test('parseOperatorVersions reads versions from project.yaml', () => {
+  const py = 'versions:\n  current: 1.24.5\n  previous: 1.24.4\n  previous_range: 1.23.0\n  channel: pipelines-1.24\n  openshift:\n    latest: 4.22 # x\nimages:\n  - name: A\n';
+  assert.deepEqual(parseOperatorVersions(py), { current: '1.24.5', previous: '1.24.4', channel: 'pipelines-1.24' });
+  assert.equal(parseOperatorVersions('images: []\n'), null);
+});
+
+test('testProfile mirrors the pipeline rules', () => {
+  const v124 = { current: '1.24.5', previous: '1.24.4', channel: 'pipelines-1.24' };
+  const v125 = { current: '1.25.0', previous: '1.24.4', channel: 'pipelines-1.25' };
+  const rel = (versions) => ({ versions, release: true });
+  // arch by OCP minor parity, FIPS for <= 4.20
+  assert.deepEqual(testProfile('4.21', 'acceptance-tests-amd64', rel(v124)), { arch: 'arm64', archForced: false, fips: false });
+  assert.deepEqual(testProfile('4.20', 'acceptance-tests-amd64', rel(v124)), { arch: 'amd64', archForced: false, fips: true });
+  // upgrades: odd + released channel -> z-stream; even -> minor; unreleased -> minor
+  assert.deepEqual(testProfile('4.21', 'upgrade-tests-amd64', rel(v124)).upgrade, { kind: 'z-stream', from: '1.24.4', to: '1.24.5' });
+  assert.deepEqual(testProfile('4.22', 'upgrade-tests-amd64', rel(v124)).upgrade, { kind: 'minor', from: '1.23', to: '1.24.5' });
+  assert.deepEqual(testProfile('4.21', 'upgrade-tests-amd64', rel(v125)).upgrade, { kind: 'minor', from: '1.24', to: '1.25.0' });
+  // next/nightly: no derivable source
+  assert.deepEqual(testProfile('4.21', 'upgrade-tests-amd64', { versions: { current: '5.0.5-933' }, release: false }).upgrade, { kind: 'none' });
+  // OCP 5.0 arm64 scenario forces arm64 and turns FIPS off
+  assert.deepEqual(testProfile('5.0', 'acceptance-tests-arm64', rel(v124)), { arch: 'arm64', archForced: true, fips: false });
+  assert.equal(testProfile('5.0', 'acceptance-tests-amd64', rel(v124)).fips, true, 'the pipelines only compare the minor (0 <= 20)');
 });
 
 test('streams', () => {
