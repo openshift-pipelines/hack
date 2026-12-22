@@ -42,7 +42,7 @@ There are two modes:
 
 | Mode | Data source | Freshness | Viewer needs |
 |---|---|---|---|
-| **Snapshot** (default) | `its-data.json`, published every 5 minutes by the [ITS Dashboard workflow](../.github/workflows/its-dashboard.yaml) using its own `GITHUB_TOKEN` | about 5–15 min (scheduled runs can lag); **Refresh now ↗** opens the workflow so you can run it right away | nothing |
+| **Snapshot** (default) | `its-data.json`, published every 5 minutes by the [ITS Dashboard workflow](../.github/workflows/its-dashboard.yaml) using its own `GITHUB_TOKEN` | about 5–7 min; **Refresh now ↗** opens the workflow so you can run it right away | nothing |
 | **Live** (toggle in the top bar) | the GitHub API, straight from the browser | about 1 min | own GitHub token (Settings), no scopes needed |
 
 In snapshot mode the browser makes no GitHub API calls, so there are no rate
@@ -107,7 +107,8 @@ Both workflows that deploy build the full site with
 - [`its-dashboard.yaml`](../.github/workflows/its-dashboard.yaml)
   - On PRs: runs the tests, generates a snapshot and assembles the site (smoke test).
   - Every 5 minutes, on pushes to `main` and on *Run workflow*: generates `its-data.json` with the workflow's `GITHUB_TOKEN` (about 21 API requests per run) and deploys. It carries Component Monitor's `data.json` over from the live site.
-- [`component-monitor.yaml`](../.github/workflows/component-monitor.yaml): regenerates `data.json` (needs `KONFLUX_TOKEN`) and deploys the same layout, carrying `its-data.json` over from the live site.
+- [`component-monitor.yaml`](../.github/workflows/component-monitor.yaml): every 15 minutes, regenerates `data.json` (needs `KONFLUX_TOKEN`) and deploys the same layout, carrying `its-data.json` over from the live site.
+- [`dashboard-ticker.yaml`](../.github/workflows/dashboard-ticker.yaml) starts those two on time. GitHub's cron is best effort and drops most runs at these intervals (the `*/5` schedule fired once in 10 hours), so the ticker runs [`ticker.sh`](ticker.sh) in a loop: ITS every 5 minutes, Component Monitor every 15, one at a time, waiting for each run to finish. Each loop lasts about 5.5 hours (the job limit is 6) and then starts the next one; an hourly schedule restarts it if that chain breaks. It keeps one runner busy (free for public repos). To pause refreshes, disable the *Dashboard Ticker* workflow. The two workflows keep their own schedules as a fallback.
 
 ## Component Monitor tab
 
@@ -155,4 +156,5 @@ the files as ES modules for Node.
 | `generate-data.mjs` | Writes `its-data.json` (run by the workflow every 5 minutes) |
 | `public/config.js` | Settings |
 | `assemble-site.sh` | Builds the combined Pages site (used by both workflows) |
+| `ticker.sh` | Starts the two dashboard workflows every 5 / 15 minutes (run by `dashboard-ticker.yaml`) |
 | `test/` | `node --test` tests with fixtures captured from `openshift-pipelines/operator` |

@@ -30,7 +30,7 @@ data:
 test:
 	node --test test/model.test.mjs test/components-model.test.mjs
 
-## check: syntax-check the browser modules and the assemble script
+## check: syntax-check the browser modules and the shell scripts
 check:
 	node --check public/app.js
 	node --check public/model.js
@@ -41,6 +41,7 @@ check:
 	node --check public/components-model.js
 	node --check generate-data.mjs
 	bash -n assemble-site.sh
+	bash -n ticker.sh
 
 help:
 	@grep -E '^##' Makefile | sed 's/^## \{0,1\}//'
