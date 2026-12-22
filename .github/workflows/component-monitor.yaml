@@ -95,8 +95,14 @@ jobs:
         if: inputs.version != '' || inputs.repos != ''
         run: |
           PAGES_URL="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/"
-          echo "Fetching existing data from ${PAGES_URL}data.json"
-          curl -sSf "${PAGES_URL}data.json" -o component-monitor/data.json || echo "No existing data found, starting fresh"
+          # Component Monitor lives under component-monitor/ (a tab of the ITS dashboard);
+          # fall back to the old site-root location.
+          for url in "${PAGES_URL}component-monitor/data.json" "${PAGES_URL}data.json"; do
+            echo "Fetching existing data from ${url}"
+            if curl -sSf "$url" -o component-monitor/data.json; then break; fi
+            rm -f component-monitor/data.json
+          done
+          [[ -f component-monitor/data.json ]] || echo "No existing data found, starting fresh"
 
       - name: Generate dashboard data
         env:
@@ -123,13 +129,18 @@ jobs:
           fi
           python component-monitor/generate_data.py $ARGS
 
+      # The Pages site is shared with the ITS dashboard (its-dashboard.yaml):
+      # ITS Monitor at /, Component Monitor at /component-monitor/.
+      - name: Assemble site
+        run: its-dashboard/assemble-site.sh _site
+
       - name: Setup Pages
         uses: actions/configure-pages@v6
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5
         with:
-          path: component-monitor
+          path: _site
 
       - name: Deploy to GitHub Pages
         id: deployment
