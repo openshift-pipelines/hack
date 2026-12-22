@@ -1,0 +1,6 @@
+{
+  "name": "its-dashboard",
+  "private": true,
+  "description": "Static dashboard; no dependencies. This file only marks the .js files as ES modules for node --test / node --check.",
+  "type": "module"
+}

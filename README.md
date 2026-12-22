@@ -6,6 +6,9 @@ Contains a bunch of hack used for `openshift-pipelines` repositories.
   - For `task*` repositories.
 - Generate github workflows "matrix" for `task*` repositories.
 - Generate and store the configuration for Konflux resources and automation (build PipelineRuns, ReleasePlans, etc)
+- Dashboards on GitHub Pages, https://openshift-pipelines.github.io/hack/:
+  - [ITS Monitor](its-dashboard/README.md): Konflux index builds and integration tests per OCP version, for every stream, with links and per-scenario rerun
+  - [Component Monitor](component-monitor/): upstream/downstream sync and build status (a tab of ITS Monitor)
 
 ---
 ## Adding New Release
