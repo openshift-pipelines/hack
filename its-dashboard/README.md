@@ -4,9 +4,9 @@ Live dashboard of Konflux **index builds** and **integration tests (ITS)** for t
 OpenShift Pipelines operator, per OCP version, for every stream: `nightly`, `next`
 and the newest `release-vX.Y.x` branches.
 
-Published at **https://openshift-pipelines.github.io/hack/**. The existing
-[Component Monitor](../component-monitor/) is the second tab
-(`/hack/component-monitor/`, or `#t=components`).
+Published at **https://openshift-pipelines.github.io/hack/**. The second tab is
+the **Component Monitor** (`#t=components`; the old `/hack/component-monitor/`
+URL redirects there). See [Component Monitor tab](#component-monitor-tab).
 
 For each stream it shows the newest commit that touches `.konflux/olm-catalog/index`
 ("Update catalog", placeholder bumps, retrigger commits). That's the commit that
@@ -64,7 +64,9 @@ make -C its-dashboard serve     # http://localhost:8080
 This builds **the same site the workflows deploy** into `its-dashboard/_site` and
 serves it:
 - ITS Monitor, with a fresh `its-data.json` generated through your `gh` login
-- the Component Monitor tab, with its live `data.json`
+- the Component Monitor tab, with the live `data.json` (to preview a locally
+  generated one, run `component-monitor/generate_data.py` first, then
+  `./assemble-site.sh _site` without `PREFER_LIVE_DATA`)
 
 Re-run it to refresh the snapshot. `make -C its-dashboard data` writes just the
 snapshot.
@@ -86,12 +88,31 @@ Both workflows that deploy build the full site with
 | Path | Content | Deployed by |
 |---|---|---|
 | `/` | ITS Monitor (`its-dashboard/public`) and its `its-data.json` snapshot | both |
-| `/component-monitor/` | Component Monitor, with its generated `data.json` | both |
+| `/component-monitor/` | Component Monitor `data.json` and a redirect to the tab | both |
 
 - [`its-dashboard.yaml`](../.github/workflows/its-dashboard.yaml)
   - On PRs: runs the tests, generates a snapshot and assembles the site (smoke test).
   - Every 5 minutes, on pushes to `main` and on *Run workflow*: generates `its-data.json` with the workflow's `GITHUB_TOKEN` (about 21 API requests per run) and deploys. It carries Component Monitor's `data.json` over from the live site.
 - [`component-monitor.yaml`](../.github/workflows/component-monitor.yaml): regenerates `data.json` (needs `KONFLUX_TOKEN`) and deploys the same layout, carrying `its-data.json` over from the live site.
+
+## Component Monitor tab
+
+For each release in `config/downstream/releases` (nightly, next, 1.25, …), one
+row per downstream repo, expandable to one row per image:
+
+| Column | Source | States |
+|---|---|---|
+| Source sync | upstream branch head vs the downstream `head` file | In sync / Out of sync / Downstream only / No branch |
+| Built from | Konflux Component status `lastBuiltCommit` + `lastPromotedImage` | commit and digest |
+| Build | check run Konflux posts on that commit (fallback: PipelineRun on the cluster or in Tekton Results via `opc`) | Passed / Failed / Running / Stuck? (running > 4 h) |
+| Enterprise Contract | EC check run on that commit (same fallback) | Passed / Warnings / Failed |
+| In operator | built digest vs the digest in the operator's `project.yaml`; open Konflux update PR | Current / Behind (+ PR link) / Not in operator |
+
+"Only rows needing attention" keeps repos with a failed or stuck build, failed
+EC, upstream drift, an image that is behind **without** an update PR, or an
+upstream `components.yaml` version mismatch. Data comes from
+[`component-monitor.yaml`](../.github/workflows/component-monitor.yaml), which
+needs the read-only `KONFLUX_TOKEN` (see the workflow header).
 
 ## Configuration
 
@@ -114,7 +135,9 @@ the files as ES modules for Node.
 |---|---|
 | `public/model.js` | Pure logic: parses check runs, classifies status, builds the matrix |
 | `public/github.js` | GitHub data loading, shared by Live mode and the snapshot generator |
-| `public/app.js` | Snapshot/Live loading, rendering, rerun actions, app tabs |
+| `public/app.js` | ITS tab: snapshot/Live loading, rendering; app tabs |
+| `public/components.js`, `public/components-model.js` | Component Monitor tab: view and pure model |
+| `public/ui.js` | Shared helpers: escaping, status icons, toasts |
 | `generate-data.mjs` | Writes `its-data.json` (run by the workflow every 5 minutes) |
 | `public/config.js` | Settings |
 | `assemble-site.sh` | Builds the combined Pages site (used by both workflows) |

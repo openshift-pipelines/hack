@@ -2,7 +2,7 @@
 # Assemble the hack repo's GitHub Pages site:
 #
 #   /                      ITS Monitor (its-dashboard/public)
-#   /component-monitor/    Component Monitor (component-monitor/), shown as a tab
+#   /component-monitor/    Component Monitor data.json (shown as a tab of ITS Monitor) and a redirect page
 #
 # A repository has a single Pages site and every deploy replaces all of it, so
 # BOTH workflows that deploy (its-dashboard.yaml and component-monitor.yaml)
@@ -38,10 +38,9 @@ mkdir -p "$out/component-monitor"
 # ITS Monitor at the root
 cp -R "$root/its-dashboard/public/." "$out/"
 
-# Component Monitor: tracked files only (no __pycache__ etc.)
-for f in index.html generate_data.py requirements.txt; do
-  cp "$root/component-monitor/$f" "$out/component-monitor/"
-done
+# Component Monitor: rendered by the ITS dashboard's "Component Monitor" tab;
+# its old URL only redirects there, next to the data file the tab reads.
+cp "$root/component-monitor/index.html" "$out/component-monitor/"
 
 fetch_live() {
   local url

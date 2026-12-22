@@ -1,9 +1,16 @@
 # Component Monitor - GitHub Actions Workflow
 #
+# Generates component-monitor/data.json (every release in
+# config/downstream/releases) and deploys the Pages site. The data is shown in
+# the "Component Monitor" tab of the ITS dashboard (its-dashboard/).
+#
 # Prerequisites:
 #   1. GitHub Pages: Settings > Pages > Source = "GitHub Actions"
-#   2. Repository secrets:
-#      - KONFLUX_TOKEN: OpenShift/Konflux authentication token
+#   2. Secret KONFLUX_TOKEN in the github-pages environment (main only):
+#      1-year token of the read-only bot konflux-bot-3 (RoleBinding
+#      component-monitor-viewer -> konflux-viewer-bot-actions), bound to the
+#      Secret component-monitor-token-anchor in tekton-ecosystem-tenant.
+#      Delete that Secret to revoke the token; mint a new one yearly.
 #   3. Repository variables:
 #      - KONFLUX_API_URL: e.g. https://api.kflux-prd-rh02.0fk9.p1.openshiftapps.com:6443
 #      - RESULTS_HOST: e.g. tekton-results-tekton-results.apps.kflux-prd-rh02.0fk9.p1.openshiftapps.com
@@ -16,18 +23,13 @@ name: Component Monitor
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '*/15 * * * *'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to update (blank = all)'
+        description: 'Release to update (blank = all), e.g. 1.24, next, nightly'
         required: false
-        type: choice
-        options:
-          - ''
-          - '1.23'
-          - '1.24'
-          - 'next'
+        type: string
       repos:
         description: 'Comma-separated repo names to update (blank = all, e.g. tektoncd-pipeline,operator)'
         required: false
