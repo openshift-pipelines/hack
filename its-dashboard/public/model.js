@@ -425,3 +425,72 @@ export function testProfile(ocp, column, { versions = null, release = false } = 
     : { kind: 'minor', from: `${cm}.${cn - 1}`, to: cur };
   return profile;
 }
+
+// ---------------------------------------------------------------------------
+// Run profiles: the values a test run actually used, read from its TaskRun
+// results while the run is on the cluster (extract-ocp-version: clusterArch,
+// fips, computeNodeType, releases; derive-channels: previousChannel) and kept
+// in the snapshot after Konflux prunes the run.
+// ---------------------------------------------------------------------------
+
+export function pipelineRunName(url) {
+  return (/\/pipelineruns?\/([^/?#]+)/.exec(url || '') || [])[1] || null;
+}
+
+/** TaskRun list (tekton.dev/v1) -> { <pipelineRun>: { arch, fips, nodeType, ocpStream, previousChannel } } */
+export function runProfilesFromTaskRuns(items) {
+  const out = {};
+  for (const tr of items || []) {
+    const labels = tr.metadata?.labels || {};
+    const plr = labels['tekton.dev/pipelineRun'];
+    if (!plr) continue;
+    const r = Object.fromEntries((tr.status?.results || []).map((x) => [x.name, x.value]));
+    const p = out[plr] || (out[plr] = {});
+    if (labels['tekton.dev/pipelineTask'] === 'extract-ocp-version') {
+      if (r.clusterArch) p.arch = r.clusterArch;
+      if (r.fips) p.fips = r.fips === 'true';
+      if (r.computeNodeType) p.nodeType = r.computeNodeType;
+      try {
+        const ch = JSON.parse(r.releases || '{}')?.latest?.release?.channel;
+        if (ch) p.ocpStream = ch;
+      } catch { /* not JSON */ }
+    } else if (labels['tekton.dev/pipelineTask'] === 'derive-channels' && r.previousChannel) {
+      p.previousChannel = r.previousChannel;
+    }
+    if (!Object.keys(p).length) delete out[plr];
+  }
+  return out;
+}
+
+/** Keep earlier captures, add fresh ones, drop runs no check run refers to any more. */
+export function mergeProfiles(previous, fresh, keepNames) {
+  const keep = new Set(keepNames);
+  const out = {};
+  for (const [name, p] of Object.entries({ ...(previous || {}) })) if (keep.has(name)) out[name] = p;
+  for (const [name, p] of Object.entries(fresh || {})) if (keep.has(name)) out[name] = { ...(out[name] || {}), ...p };
+  return out;
+}
+
+/**
+ * Profile to show for one cell: the run's captured values where present
+ * (source "run"), the pipeline rules (testProfile) otherwise ("rules").
+ */
+export function resolveProfile(rule, run, versions) {
+  if (!run) return { ...rule, source: 'rules', ...(rule.upgrade ? { upgrade: { ...rule.upgrade, source: 'rules' } } : {}) };
+  const p = {
+    ...rule,
+    arch: run.arch || rule.arch,
+    fips: run.fips ?? rule.fips,
+    nodeType: run.nodeType,
+    ocpStream: run.ocpStream,
+    source: run.arch || run.fips !== undefined ? 'run' : 'rules',
+  };
+  if (rule.upgrade && run.previousChannel) {
+    const from = run.previousChannel.replace(/^pipelines-/, '');
+    const same = versions?.channel && run.previousChannel === versions.channel;
+    p.upgrade = { kind: same ? 'z-stream' : 'minor', from, to: versions?.current || rule.upgrade.to, source: 'run' };
+  } else if (rule.upgrade) {
+    p.upgrade = { ...rule.upgrade, source: 'rules' };
+  }
+  return p;
+}

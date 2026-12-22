@@ -74,11 +74,17 @@ jobs:
     # Runs on push, schedule and manual dispatch; test is skipped for the latter two.
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.test.result != 'failure' }}
     runs-on: ubuntu-latest
+    # KONFLUX_TOKEN (read-only konflux-bot-3) is a secret of the github-pages
+    # environment (main only); used to capture what active test runs use.
+    environment: github-pages
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Generate ITS data
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KONFLUX_TOKEN: ${{ secrets.KONFLUX_TOKEN }}
+          KONFLUX_API_URL: ${{ vars.KONFLUX_API_URL }}
+          PREVIOUS_SNAPSHOT_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/its-data.json
         run: node its-dashboard/generate-data.mjs "$RUNNER_TEMP/its-data.json"
       - name: Assemble site
         env:

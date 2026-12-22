@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import {
   buildMatrix, classifyRun, parseBuildRun, parseTestRun,
   streamFromBranch, releaseBranchesFromRefs, columnMeta, konfluxRunUrl, failedTasksFromText, summarizeFailedTasks,
-  parseOperatorVersions, testProfile,
+  parseOperatorVersions, testProfile, runProfilesFromTaskRuns, mergeProfiles, resolveProfile, pipelineRunName,
 } from '../public/model.js';
 import { buildSnapshot } from '../public/github.js';
 
@@ -258,6 +258,39 @@ test('testProfile mirrors the pipeline rules', () => {
   // OCP 5.0 arm64 scenario forces arm64 and turns FIPS off
   assert.deepEqual(testProfile('5.0', 'acceptance-tests-arm64', rel(v124)), { arch: 'arm64', archForced: true, fips: false });
   assert.equal(testProfile('5.0', 'acceptance-tests-amd64', rel(v124)).fips, true, 'the pipelines only compare the minor (0 <= 20)');
+});
+
+test('runProfilesFromTaskRuns reads extract-ocp-version and derive-channels results', () => {
+  const tr = (plr, task, results) => ({ metadata: { labels: { 'tekton.dev/pipelineRun': plr, 'tekton.dev/pipelineTask': task } }, status: { results: Object.entries(results).map(([name, value]) => ({ name, value })) } });
+  const profiles = runProfilesFromTaskRuns([
+    tr('acc-4-21-x', 'extract-ocp-version', { clusterArch: 'arm64', fips: 'false', computeNodeType: 'm6g.2xlarge', releases: '{"latest":{"release":{"channel":"stable","version":"4.21"}}}' }),
+    tr('upg-4-23-y', 'extract-ocp-version', { clusterArch: 'arm64', fips: 'false', releases: '{"latest":{"release":{"channel":"nightly"}}}' }),
+    tr('upg-4-23-y', 'derive-channels', { previousChannel: 'pipelines-1.24', releaseTestsBranch: 'release-v1.24' }),
+    tr('still-running', 'extract-ocp-version', {}),
+  ]);
+  assert.deepEqual(profiles['acc-4-21-x'], { arch: 'arm64', fips: false, nodeType: 'm6g.2xlarge', ocpStream: 'stable' });
+  assert.deepEqual(profiles['upg-4-23-y'], { arch: 'arm64', fips: false, ocpStream: 'nightly', previousChannel: 'pipelines-1.24' });
+  assert.equal(profiles['still-running'], undefined, 'no results yet');
+  assert.equal(pipelineRunName('https://ui/ns/t/pipelinerun/acc-4-21-x'), 'acc-4-21-x');
+});
+
+test('mergeProfiles keeps earlier captures for runs still referenced', () => {
+  const merged = mergeProfiles({ old: { arch: 'amd64' }, gone: { arch: 'arm64' } }, { old: { previousChannel: 'pipelines-1.23' }, now: { arch: 'arm64' } }, ['old', 'now']);
+  assert.deepEqual(merged, { old: { arch: 'amd64', previousChannel: 'pipelines-1.23' }, now: { arch: 'arm64' } });
+});
+
+test('resolveProfile prefers what the run used', () => {
+  const v = { current: '1.24.5', previous: '1.24.4', channel: 'pipelines-1.24' };
+  const rule = testProfile('4.21', 'upgrade-tests-amd64', { versions: v, release: true });
+  assert.equal(resolveProfile(rule, null, v).source, 'rules');
+  assert.equal(resolveProfile(rule, null, v).upgrade.source, 'rules');
+  // the run fell back to a minor upgrade (channel not released on redhat-operators yet)
+  const run = resolveProfile(rule, { arch: 'arm64', fips: false, previousChannel: 'pipelines-1.23' }, v);
+  assert.equal(run.source, 'run');
+  assert.deepEqual(run.upgrade, { kind: 'minor', from: '1.23', to: '1.24.5', source: 'run' });
+  assert.deepEqual(resolveProfile(rule, { previousChannel: 'pipelines-1.24' }, v).upgrade, { kind: 'z-stream', from: '1.24', to: '1.24.5', source: 'run' });
+  // a pipeline change shows up as soon as a run is captured (here: FIPS turned on)
+  assert.equal(resolveProfile(testProfile('4.22', 'acceptance-tests-amd64', {}), { arch: 'amd64', fips: true }, v).fips, true);
 });
 
 test('streams', () => {

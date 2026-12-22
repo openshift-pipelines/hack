@@ -23,6 +23,7 @@ const state = {
   snapshotRunsPerStream: CONFIG.snapshotCommitsWithRuns,
   streams: [],
   runs: new Map(), // sha -> check runs
+  profiles: {}, // pipelineRun name -> values captured from its TaskRuns (from the snapshot)
   view: 'all',
   pinnedSha: {}, // streamId -> sha chosen in the picker
   failuresOnly: localStorage.getItem('its.failuresOnly') === '1',
@@ -137,6 +138,7 @@ async function loadSnapshot() {
   state.snapshotAt = snap.generatedAt;
   state.snapshotRunsPerStream = snap.runsPerStream ?? CONFIG.snapshotCommitsWithRuns;
   state.runs = new Map(Object.entries(snap.runs || {}));
+  state.profiles = snap.profiles || {};
   state.streams = (snap.streams || []).map((s) => ({
     ...M.streamFromBranch(s.branch),
     commits: s.commits,
@@ -158,6 +160,8 @@ async function refresh() {
     if (state.mode === 'live') {
       if (!state.streams.length || Date.now() - state.discoveredAt > 30 * 60e3) await discoverStreams();
       const results = await Promise.allSettled(state.streams.map(loadStream));
+      // Captured run profiles only exist in the snapshot (the browser can't reach Konflux).
+      try { state.profiles = (await (await fetch(`${CONFIG.dataFile}?t=${Date.now()}`, { cache: 'no-store' })).json()).profiles || {}; } catch { /* keep */ }
       const rl = results.find((r) => r.status === 'rejected' && r.reason?.rateLimited);
       state.error = rl ? rl.reason : null;
     } else {
@@ -438,8 +442,9 @@ function rowHasProblem(r) {
 
 function rowHTML(stream, sha, commit, r, columns, now) {
   const appUrl = r.application ? `${CONFIG.konfluxUI}/ns/${CONFIG.namespace}/applications/${r.application}` : null;
-  const p = M.testProfile(r.ocp, 'acceptance-tests-amd64', profileCtx(stream));
-  const shape = `<span class="tags"><span class="tag" title="Hosted cluster compute architecture: odd OCP minors run on arm64, even on amd64">${p.arch}</span>${p.fips ? '<span class="tag" title="Cluster provisioned in FIPS mode (OCP 4.20 and older)">FIPS</span>' : ''}</span>`;
+  const rowRun = Object.values(r.tests).map((c) => runProfileOf(c)).find((x) => x?.arch);
+  const p = M.resolveProfile(M.testProfile(r.ocp, 'acceptance-tests-amd64', profileCtx(stream)), rowRun, stream.versions);
+  const shape = `<span class="tags">${tagHTML(p.arch, p.source, `Hosted cluster compute architecture${p.nodeType ? ` (${p.nodeType})` : ''}`)}${p.fips ? tagHTML('FIPS', p.source, 'Cluster provisioned in FIPS mode') : ''}${p.ocpStream === 'nightly' ? tagHTML('OCP nightly', 'run', 'Pre-GA OCP: the cluster runs a nightly payload') : ''}</span>`;
   const th = `<th scope="row"><span class="ocp">${esc(r.ocp)}</span>${shape}${appUrl ? `<a class="ocp-sub" href="${esc(appUrl)}" target="_blank" rel="noopener" title="${esc(r.application)}">app ↗</a>` : ''}</th>`;
   const build = r.build
     ? cellHTML(stream, sha, commit, r, { key: 'build', label: 'Index build' }, r.build, now, 'build-col')
@@ -450,15 +455,32 @@ function rowHTML(stream, sha, commit, r, columns, now) {
 
 const profileCtx = (stream) => ({ versions: stream.versions, release: /^\d+-\d+$/.test(stream.suffix) });
 
-/** Tags under a test cell: upgrade path, and the arch when a scenario forces it. */
-function profileTagsHTML(stream, row, column) {
+/** Values captured from the latest attempt's TaskRuns, if any. */
+const runProfileOf = (cell) => (cell?.latest ? state.profiles[M.pipelineRunName(cell.latest.details_url)] : null);
+
+/**
+ * A profile tag. Values captured from the run are solid; values only derived
+ * from the pipeline rules (run not captured) are dashed and say "expected".
+ */
+function tagHTML(text, source, title, extra = '') {
+  const expected = source !== 'run';
+  const note = expected ? 'Expected, from the pipeline rules (this run was not captured)' : 'From this run';
+  return `<span class="tag${extra ? ` ${extra}` : ''}${expected ? ' expected' : ''}" title="${esc(`${title}\n${note}`)}">${esc(text)}</span>`;
+}
+
+/** Tags under a test cell: upgrade path, and the cluster shape when it differs from the row's. */
+function profileTagsHTML(stream, row, column, cell) {
   if (column.key === 'build') return '';
-  const p = M.testProfile(row.ocp, column.key, profileCtx(stream));
+  const ctx = profileCtx(stream);
+  const p = M.resolveProfile(M.testProfile(row.ocp, column.key, ctx), runProfileOf(cell), stream.versions);
+  const rowRule = M.testProfile(row.ocp, 'acceptance-tests-amd64', ctx);
   const tags = [];
-  if (p.archForced) tags.push(`<span class="tag" title="This scenario forces the cluster architecture">${p.arch}${p.fips ? '' : ' · no FIPS'}</span>`);
+  if (p.arch !== rowRule.arch || p.fips !== rowRule.fips) {
+    tags.push(tagHTML(`${p.arch}${p.fips ? ' · FIPS' : ' · no FIPS'}`, p.source, 'Cluster shape of this scenario'));
+  }
   const u = p.upgrade;
-  if (u?.kind === 'z-stream') tags.push(`<span class="tag up" title="Expected upgrade path: odd OCP minor, and pipelines-${esc(u.to.split('.').slice(0, 2).join('.'))} is released, so a z-stream upgrade within the channel (from project.yaml versions.previous)">z-stream ${esc(u.from)} → ${esc(u.to)}</span>`);
-  else if (u?.kind === 'minor') tags.push(`<span class="tag up" title="Expected upgrade path: minor upgrade from the previous channel pipelines-${esc(u.from)} (even OCP minor, or the target channel is not released yet)">minor ${esc(u.from)} → ${esc(u.to)}</span>`);
+  if (u?.kind === 'z-stream') tags.push(tagHTML(`z-stream ${u.from} → ${u.to}`, u.source, `Upgrade within the channel pipelines-${u.to.split('.').slice(0, 2).join('.')}`, 'up'));
+  else if (u?.kind === 'minor') tags.push(tagHTML(`minor ${u.from} → ${u.to}`, u.source, `Minor upgrade from the channel pipelines-${u.from}`, 'up'));
   else if (u?.kind === 'none') tags.push('<span class="tag warn" title="next/nightly have no released predecessor: the upgrade pipeline fails in derive-channels unless the scenario sets PRE_UPGRADE_CHANNEL">no upgrade source</span>');
   return tags.length ? `<span class="tags">${tags.join('')}</span>` : '';
 }
@@ -500,7 +522,7 @@ function cellHTML(stream, sha, commit, row, column, cell, now, extraClass = '') 
 
   const failedStep = cell.status === 'fail' ? failedStepHTML(cell.failedTasks, key, 0) : '';
   return `<td class="${cls}"><div class="cell">
-      <div class="cell-main">${chip}<span class="cell-meta">${esc(meta)}</span>${failedStep}${profileTagsHTML(stream, row, column)}</div>
+      <div class="cell-main">${chip}<span class="cell-meta">${esc(meta)}</span>${failedStep}${profileTagsHTML(stream, row, column, cell)}</div>
       <div class="cell-actions">${attempts}${rerunBtn}</div>
     </div></td>`;
 }
