@@ -1,28 +1,29 @@
 import { CONFIG } from './config.js';
 import * as M from './model.js';
+import { listStreams, listIndexCommits, getCommit, listCheckRuns } from './github.js';
 
 // ---------------------------------------------------------------------------
 // Environment & storage
 // ---------------------------------------------------------------------------
-const LOCAL = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 const $ = (sel, el = document) => el.querySelector(sel);
 
 const store = {
   get ghToken() { return localStorage.getItem('its.ghToken') || ''; },
   set ghToken(v) { v ? localStorage.setItem('its.ghToken', v) : localStorage.removeItem('its.ghToken'); },
-  // Konflux token: session only (oc tokens are short-lived anyway).
-  get kxToken() { return LOCAL ? sessionStorage.getItem('its.kxToken') || '' : ''; },
-  set kxToken(v) { v ? sessionStorage.setItem('its.kxToken', v) : sessionStorage.removeItem('its.kxToken'); },
 };
 
 const state = {
   tab: 'its', // 'its' | 'components'
+  // 'snapshot': read its-data.json (published every 5 min by the workflow)
+  // 'live': query the GitHub API directly with the viewer's own token
+  mode: localStorage.getItem('its.mode') === 'live' && localStorage.getItem('its.ghToken') ? 'live' : 'snapshot',
+  snapshotAt: null,
+  snapshotRunsPerStream: CONFIG.snapshotCommitsWithRuns,
   streams: [],
   runs: new Map(), // sha -> check runs
   view: 'all',
   pinnedSha: {}, // streamId -> sha chosen in the picker
   failuresOnly: localStorage.getItem('its.failuresOnly') === '1',
-  requested: JSON.parse(sessionStorage.getItem('its.requested') || '{}'), // cellKey -> ms
   discoveredAt: 0,
   lastUpdated: 0,
   loading: false,
@@ -38,7 +39,6 @@ const cellIndex = new Map(); // cellKey -> { cell, stream, row, column, sha, com
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESC[c]);
 const safeUrl = (u) => (typeof u === 'string' && /^https:\/\//.test(u) ? u : null);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const short = (sha) => (sha || '').slice(0, 7);
 const firstLine = (s) => (s || '').split('\n')[0].replace(/\s+/g, ' ').trim();
 
@@ -118,120 +118,14 @@ async function gh(path) {
   return data;
 }
 
-async function fetchCheckRuns(sha) {
-  const all = [];
-  for (let page = 1; page <= 5; page++) {
-    const d = await gh(`/repos/${CONFIG.operatorRepo}/commits/${sha}/check-runs?per_page=100&filter=all&page=${page}`);
-    all.push(...d.check_runs);
-    if (all.length >= d.total_count || d.check_runs.length < 100) break;
-  }
-  return all;
-}
-
-// ---------------------------------------------------------------------------
-// Konflux (Kubernetes) API: local mode only. The cluster's CORS policy only
-// allows browser calls from localhost origins.
-// ---------------------------------------------------------------------------
-async function k8s(path, { method = 'GET', body, contentType = 'application/merge-patch+json', token = store.kxToken } = {}) {
-  if (!token) throw new Error('No Konflux token. Add one in Settings.');
-  const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
-  if (body) headers['Content-Type'] = contentType;
-  let res;
-  try {
-    res = await fetch(CONFIG.konfluxAPI + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
-  } catch (e) {
-    throw new Error(`Cannot reach the Konflux API (${e.message}). Direct calls only work when this page is served from localhost.`);
-  }
-  if (!res.ok) {
-    let msg = res.statusText;
-    try { msg = (await res.json()).message || msg; } catch { /* ignore */ }
-    const err = new Error(res.status === 401 ? 'Konflux token rejected (expired?). Paste a fresh `oc whoami -t` in Settings.' : `Konflux API ${res.status}: ${msg}`);
-    err.status = res.status;
-    throw err;
-  }
-  return res.json();
-}
-
-const SNAPSHOTS = () => `/apis/appstudio.redhat.com/v1alpha1/namespaces/${encodeURIComponent(CONFIG.namespace)}/snapshots`;
-const COMPONENTS = () => `/apis/appstudio.redhat.com/v1alpha1/namespaces/${encodeURIComponent(CONFIG.namespace)}/components`;
-
-async function findSnapshot(application, sha) {
-  const sel = encodeURIComponent(M.snapshotSelector(application, sha));
-  const list = await k8s(`${SNAPSHOTS()}?labelSelector=${sel}`);
-  const items = (list.items || []).sort((a, b) => b.metadata.creationTimestamp.localeCompare(a.metadata.creationTimestamp));
-  if (!items.length) throw new Error(`No push snapshot of ${application} found for commit ${short(sha)}.`);
-  return items[0].metadata.name;
-}
-
-/**
- * Rerun ONE scenario: add test.appstudio.openshift.io/run=<scenario> to the
- * Snapshot (what the Konflux UI does). resourceVersion makes the patch fail
- * with 409 if the snapshot changed in between, so we never overwrite another
- * pending rerun label.
- */
-async function rerunTest(cell, sha, onWait) {
-  const name = cell.snapshot || (await findSnapshot(cell.application, sha));
-  const path = `${SNAPSHOTS()}/${encodeURIComponent(name)}`;
-  for (let i = 0; i < 24; i++) {
-    const snap = await k8s(path);
-    const labels = snap.metadata.labels || {};
-    const app = labels['appstudio.openshift.io/application'];
-    if (app !== cell.application) throw new Error(`Snapshot ${name} belongs to ${app}, not ${cell.application}.`);
-    const pending = labels[M.RUN_LABEL];
-    if (pending === cell.scenario) return { snapshot: name, already: true };
-    if (pending) { onWait?.(pending); await sleep(5000); continue; }
-    try {
-      await k8s(path, {
-        method: 'PATCH',
-        body: { metadata: { resourceVersion: snap.metadata.resourceVersion, labels: { [M.RUN_LABEL]: cell.scenario } } },
-      });
-      return { snapshot: name };
-    } catch (e) {
-      if (e.status === 409) continue;
-      throw e;
-    }
-  }
-  throw new Error('Another rerun is still pending on this snapshot. Try again in a minute.');
-}
-
-async function waitForPickup(snapshot, scenario) {
-  const path = `${SNAPSHOTS()}/${encodeURIComponent(snapshot)}`;
-  for (let i = 0; i < 18; i++) {
-    await sleep(5000);
-    try {
-      const snap = await k8s(path);
-      if ((snap.metadata.labels || {})[M.RUN_LABEL] !== scenario) return true;
-    } catch { /* keep polling */ }
-  }
-  return false;
-}
-
-async function rebuild(cell) {
-  await k8s(`${COMPONENTS()}/${encodeURIComponent(cell.component)}`, {
-    method: 'PATCH',
-    body: { metadata: { annotations: { [M.BUILD_REQUEST_ANNOTATION]: 'trigger-pac-build' } } },
-  });
-}
-
-async function checkKonfluxAccess(token) {
-  const user = await k8s('/apis/user.openshift.io/v1/users/~', { token });
-  const review = await k8s('/apis/authorization.k8s.io/v1/selfsubjectaccessreviews', {
-    method: 'POST', contentType: 'application/json', token,
-    body: {
-      apiVersion: 'authorization.k8s.io/v1', kind: 'SelfSubjectAccessReview',
-      spec: { resourceAttributes: { namespace: CONFIG.namespace, verb: 'patch', group: 'appstudio.redhat.com', resource: 'snapshots' } },
-    },
-  });
-  return { user: user.metadata?.name, canRerun: !!review.status?.allowed };
-}
+const fetchCheckRuns = (sha) => listCheckRuns(gh, CONFIG, sha);
 
 // ---------------------------------------------------------------------------
 // Data loading
 // ---------------------------------------------------------------------------
 async function discoverStreams() {
-  const refs = await gh(`/repos/${CONFIG.operatorRepo}/git/matching-refs/heads/release-v`);
-  const branches = [...CONFIG.fixedStreams, ...M.releaseBranchesFromRefs(refs, CONFIG.maxReleaseStreams)];
-  state.streams = branches.map((b) => state.streams.find((s) => s.id === b) || { ...M.streamFromBranch(b), commits: null, error: null });
+  const fresh = await listStreams(gh, CONFIG);
+  state.streams = fresh.map((s) => state.streams.find((x) => x.id === s.id) || { ...s, commits: null, error: null });
   state.discoveredAt = Date.now();
 }
 
@@ -239,14 +133,14 @@ function selectedSha(stream) {
   return state.pinnedSha[stream.id] || stream.commits?.[0]?.sha || null;
 }
 
+/** Live mode: one stream straight from the GitHub API. */
 async function loadStream(stream) {
   try {
-    const q = new URLSearchParams({ sha: stream.branch, path: CONFIG.indexPath, per_page: String(CONFIG.commitsPerStream) });
-    stream.commits = await gh(`/repos/${CONFIG.operatorRepo}/commits?${q}`);
+    stream.commits = await listIndexCommits(gh, CONFIG, stream.branch);
     const pinned = state.pinnedSha[stream.id];
     if (pinned && !stream.commits.some((c) => c.sha.startsWith(pinned))) {
       // A commit from the URL that is not in the recent list.
-      try { stream.commits = [await gh(`/repos/${CONFIG.operatorRepo}/commits/${pinned}`), ...stream.commits]; } catch { delete state.pinnedSha[stream.id]; }
+      try { stream.commits = [await getCommit(gh, CONFIG, pinned), ...stream.commits]; } catch { delete state.pinnedSha[stream.id]; }
     } else if (pinned) {
       state.pinnedSha[stream.id] = stream.commits.find((c) => c.sha.startsWith(pinned)).sha;
     }
@@ -259,15 +153,48 @@ async function loadStream(stream) {
   }
 }
 
+/** Snapshot mode: everything from its-data.json (no GitHub API calls). */
+async function loadSnapshot() {
+  let res;
+  try {
+    res = await fetch(`${CONFIG.dataFile}?t=${Date.now()}`, { cache: 'no-store' });
+  } catch (e) {
+    throw new ApiError(`Could not load ${CONFIG.dataFile}: ${e.message}`, 0);
+  }
+  if (res.status === 404) {
+    throw new ApiError('No data snapshot published yet. Use “Refresh now” to run the workflow, or switch to Live mode.', 404, { noSnapshot: true });
+  }
+  if (!res.ok) throw new ApiError(`Could not load ${CONFIG.dataFile}: HTTP ${res.status}`, res.status);
+  const snap = await res.json();
+  state.snapshotAt = snap.generatedAt;
+  state.snapshotRunsPerStream = snap.runsPerStream ?? CONFIG.snapshotCommitsWithRuns;
+  state.runs = new Map(Object.entries(snap.runs || {}));
+  state.streams = (snap.streams || []).map((s) => ({
+    ...M.streamFromBranch(s.branch),
+    commits: s.commits,
+    error: s.error ? new Error(s.error) : null,
+  }));
+  for (const s of state.streams) {
+    const pinned = state.pinnedSha[s.id];
+    const hit = pinned && s.commits.find((c) => c.sha.startsWith(pinned));
+    if (hit) state.pinnedSha[s.id] = hit.sha;
+  }
+}
+
 async function refresh() {
   if (state.loading) return;
   state.loading = true;
   $('#refresh-btn').classList.add('spinning');
   try {
-    if (!state.streams.length || Date.now() - state.discoveredAt > 30 * 60e3) await discoverStreams();
-    const results = await Promise.allSettled(state.streams.map(loadStream));
-    const rl = results.find((r) => r.status === 'rejected' && r.reason?.rateLimited);
-    state.error = rl ? rl.reason : null;
+    if (state.mode === 'live') {
+      if (!state.streams.length || Date.now() - state.discoveredAt > 30 * 60e3) await discoverStreams();
+      const results = await Promise.allSettled(state.streams.map(loadStream));
+      const rl = results.find((r) => r.status === 'rejected' && r.reason?.rateLimited);
+      state.error = rl ? rl.reason : null;
+    } else {
+      await loadSnapshot();
+      state.error = null;
+    }
     state.lastUpdated = Date.now();
   } catch (e) {
     state.error = e;
@@ -284,8 +211,27 @@ async function refresh() {
 let timer = null;
 let fastUntil = 0;
 function intervalMs() {
-  if (Date.now() < fastUntil) return 20e3;
-  return (store.ghToken ? CONFIG.refreshSeconds.withToken : CONFIG.refreshSeconds.anonymous) * 1000;
+  if (state.mode === 'live' && Date.now() < fastUntil) return 20e3;
+  return CONFIG.refreshSeconds[state.mode] * 1000;
+}
+
+function setMode(mode) {
+  if (mode === 'live' && !store.ghToken) {
+    $('#live-mode').checked = false;
+    toast('Live mode needs your GitHub token. Add one in <a href="#" data-open="settings">Settings</a>.');
+    return;
+  }
+  state.mode = mode;
+  localStorage.setItem('its.mode', mode);
+  $('#live-mode').checked = mode === 'live';
+  // Each mode owns its data; start clean so nothing stale is mixed in.
+  state.streams = [];
+  state.runs = new Map();
+  state.discoveredAt = 0;
+  state.error = null;
+  state.rateLimitedUntil = 0;
+  render();
+  refresh().then(schedule);
 }
 function schedule() {
   clearTimeout(timer);
@@ -381,7 +327,7 @@ function matrixFor(stream) {
     suffix: stream.suffix,
     staleHours: CONFIG.staleHours,
     hiddenTypes: CONFIG.hiddenTestTypes,
-    commitTime: commit?.commit?.committer?.date,
+    commitTime: commit?.date,
   });
 }
 
@@ -395,8 +341,25 @@ function render() {
   renderMeta(now);
 }
 
+function snapshotAgeMin(now = Date.now()) {
+  return state.snapshotAt ? (now - Date.parse(state.snapshotAt)) / 60e3 : null;
+}
+
 function renderBanner() {
   const el = $('#banner');
+  const age = snapshotAgeMin();
+  if (state.mode === 'snapshot' && !state.error && age !== null && age > CONFIG.staleSnapshotMinutes) {
+    el.innerHTML = `<b>Data is ${Math.round(age)} minutes old.</b> Scheduled runs can lag. <a href="${esc(workflowUrl())}" target="_blank" rel="noopener">Refresh now ↗</a> runs the update, or switch to Live mode.`;
+    el.className = 'banner info';
+    el.hidden = false;
+    return;
+  }
+  if (state.error?.noSnapshot) {
+    el.innerHTML = `${esc(state.error.message)} <a href="${esc(workflowUrl())}" target="_blank" rel="noopener">Refresh now ↗</a>`;
+    el.className = 'banner info';
+    el.hidden = false;
+    return;
+  }
   if (state.error?.rateLimited) {
     const reset = state.rate?.reset ? new Date(state.rate.reset).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'soon';
     el.innerHTML = `<b>GitHub API rate limit reached.</b> Data resumes at ${esc(reset)}. ${store.ghToken ? '' : 'Add a GitHub token in <a href="#" data-open="settings">Settings</a> for 5,000 requests/hour.'}`;
@@ -437,7 +400,7 @@ function renderTabs(matrices, now) {
     const m = matrices.get(s.id);
     const sha = selectedSha(s);
     const commit = s.commits?.find((c) => c.sha === sha);
-    const sub = s.error ? 'error loading' : commit ? `${short(sha)} · ${M.timeAgo(commit.commit.committer.date, now)}` : s.commits ? 'no index commits' : 'loading…';
+    const sub = s.error ? 'error loading' : commit ? `${short(sha)} · ${M.timeAgo(commit.date, now)}` : s.commits ? 'no index commits' : 'loading…';
     tabs.push(`<button class="tab" role="tab" data-view="${esc(s.id)}" aria-selected="${state.view === s.id}">
       <span class="tab-title"><span class="tab-dot t-${M.streamTone(m?.counts)}"></span>${esc(s.label)}</span>
       <span class="tab-sub">${esc(sub)}</span>
@@ -462,8 +425,10 @@ function cardHTML(stream, matrix, now) {
   const sha = selectedSha(stream);
   const commit = stream.commits?.find((c) => c.sha === sha);
   const commitUrl = `https://github.com/${CONFIG.operatorRepo}/commit/${sha}`;
-  const options = (stream.commits || []).map((c, i) => {
-    const label = `${short(c.sha)} · ${firstLine(c.commit.message).slice(0, 48)} · ${M.timeAgo(c.commit.committer.date, now)}${i === 0 && !state.pinnedSha[stream.id] ? '' : ''}`;
+  const snapshot = state.mode === 'snapshot';
+  const options = (stream.commits || []).map((c) => {
+    const liveOnly = snapshot && !state.runs.has(c.sha) ? ' · live mode only' : '';
+    const label = `${short(c.sha)} · ${firstLine(c.message).slice(0, 48)} · ${M.timeAgo(c.date, now)}${liveOnly}`;
     return `<option value="${esc(c.sha)}"${c.sha === sha ? ' selected' : ''}>${esc(label)}</option>`;
   }).join('');
 
@@ -472,8 +437,8 @@ function cardHTML(stream, matrix, now) {
         <div class="card-title"><h2>${esc(stream.label)}</h2><span class="branch">${esc(stream.branch)}</span></div>
         ${commit ? `<div class="commit-line">
           <a class="sha" href="${esc(commitUrl)}" target="_blank" rel="noopener">${esc(short(sha))}</a>
-          <span class="msg" title="${esc(firstLine(commit.commit.message))}">${esc(firstLine(commit.commit.message))}</span>
-          <span class="meta">pushed ${esc(M.timeAgo(commit.commit.committer.date, now))}${commit.author?.login ? ` by ${esc(commit.author.login)}` : ''}</span>
+          <span class="msg" title="${esc(commit.message)}">${esc(commit.message)}</span>
+          <span class="meta">pushed ${esc(M.timeAgo(commit.date, now))}${commit.author ? ` by ${esc(commit.author)}` : ''}</span>
         </div>` : ''}
       </div>
       <div class="card-tools">
@@ -485,6 +450,9 @@ function cardHTML(stream, matrix, now) {
   if (stream.error && !matrix) return `<section class="card">${head}<div class="card-error">${esc(stream.error.message)}</div></section>`;
   if (!stream.commits) return `<section class="card">${head}<div class="empty">Loading…</div></section>`;
   if (!stream.commits.length) return `<section class="card">${head}<div class="empty">No commits touching <code>${esc(CONFIG.indexPath)}</code> on ${esc(stream.branch)}.</div></section>`;
+  if (!matrix && snapshot) {
+    return `<section class="card">${head}<div class="empty">The 5-minute snapshot only includes the latest ${state.snapshotRunsPerStream} index commits of each stream. Switch to <b>Live</b> mode (needs your GitHub token) to see older commits.</div></section>`;
+  }
   if (!matrix) return `<section class="card">${head}<div class="empty">Loading check runs…</div></section>`;
   if (!matrix.rows.length) return `<section class="card">${head}<div class="empty">Konflux has not reported any build for this commit yet. Builds usually appear within a minute or two of the push.</div></section>`;
 
@@ -525,7 +493,8 @@ function cellHTML(stream, sha, commit, row, column, cell, now, extraClass = '') 
     return `<td class="${cls}"><div class="cell"><span class="chip ph">${icon(cell.status)}${esc(label)}</span></div></td>`;
   }
   const key = `${stream.id}|${sha}|${row.ocp}|${column.key}`;
-  cellIndex.set(key, { cell, stream, row, column, sha, commit });
+  const application = cell.application || row.application;
+  cellIndex.set(key, { cell, stream, row, column, sha, commit, application });
 
   const run = cell.latest;
   const active = M.isActive(cell.status) || cell.status === 'stale';
@@ -533,27 +502,23 @@ function cellHTML(stream, sha, commit, row, column, cell, now, extraClass = '') 
   const meta = active
     ? `${dur ? `${dur} so far` : 'starting'}`
     : [dur, M.timeAgo(run.completed_at, now)].filter(Boolean).join(' · ');
-  const url = safeUrl(cell.url);
+  // Konflux pipeline run page: the link for every cell, and where Rerun happens
+  // (Actions -> Rerun, with the viewer's own Konflux login).
+  const url = safeUrl(M.konfluxRunUrl(cell.url, application, CONFIG));
   const chipInner = `${icon(cell.status)}<span class="chip-label">${esc(st.label)}</span>${url ? '<span class="ext">↗</span>' : ''}`;
   const chip = url
     ? `<a class="chip" href="${esc(url)}" target="_blank" rel="noopener" title="Open pipeline run in Konflux">${chipInner}</a>`
     : `<span class="chip">${chipInner}</span>`;
 
-  const req = state.requested[key];
-  const requested = req && (Date.parse(run.started_at) || 0) < req && now - req < 20 * 60e3;
-  if (req && !requested) { delete state.requested[key]; persistRequested(); }
-
   const attempts = cell.attempts.length > 1
     ? `<button class="pill" type="button" data-act="attempts" data-key="${esc(key)}" title="${cell.attempts.length} attempts on this commit">×${cell.attempts.length}</button>`
     : '';
-  const canRerun = cell.kind === 'test'
+  const canRerun = url && (cell.kind === 'test'
     ? !M.isActive(cell.status)
-    : cell.status !== 'pass' && !M.isActive(cell.status);
-  const rerunBtn = requested
-    ? '<span class="requested">Rerun requested</span>'
-    : canRerun
-      ? `<button class="rerun" type="button" data-act="rerun" data-key="${esc(key)}" aria-label="Rerun ${esc(column.label)} on OCP ${esc(row.ocp)}">${ICONS.rerun}Rerun</button>`
-      : '';
+    : cell.status !== 'pass' && !M.isActive(cell.status));
+  const rerunBtn = canRerun
+    ? `<a class="rerun" href="${esc(url)}" target="_blank" rel="noopener" title="Opens this run in Konflux: use Actions → Rerun there" aria-label="Rerun ${esc(column.label)} on OCP ${esc(row.ocp)} in Konflux">${ICONS.rerun}Rerun ↗</a>`
+    : '';
 
   return `<td class="${cls}"><div class="cell">
       <div class="cell-main">${chip}<span class="cell-meta">${esc(meta)}</span></div>
@@ -561,127 +526,44 @@ function cellHTML(stream, sha, commit, row, column, cell, now, extraClass = '') 
     </div></td>`;
 }
 
-function renderMeta(now) {
-  $('#updated').textContent = state.lastUpdated ? `Updated ${M.timeAgo(new Date(state.lastUpdated).toISOString(), now)}` : '';
-  const r = state.rate;
-  $('#rate').textContent = r ? `GitHub API ${r.remaining}/${r.limit} left${store.ghToken ? '' : ' (anonymous)'}` : '';
-  const badge = $('#mode-badge');
-  badge.hidden = !LOCAL;
-  badge.classList.toggle('on', !!store.kxToken);
-  badge.textContent = store.kxToken ? 'Local · Konflux connected' : 'Local mode';
-  badge.title = store.kxToken ? 'Rerun now calls the Konflux API with your token' : 'Add your Konflux token in Settings to rerun from here';
+function workflowUrl() {
+  return `https://github.com/${CONFIG.dataWorkflow.repo}/actions/workflows/${CONFIG.dataWorkflow.file}`;
 }
 
-function persistRequested() {
-  sessionStorage.setItem('its.requested', JSON.stringify(state.requested));
+function renderMeta(now) {
+  const live = state.mode === 'live';
+  const updated = $('#updated');
+  if (live) {
+    updated.textContent = state.lastUpdated ? `Live · updated ${M.timeAgo(new Date(state.lastUpdated).toISOString(), now)}` : 'Live';
+    updated.title = 'Read directly from the GitHub API with your token';
+  } else if (state.snapshotAt) {
+    const at = new Date(state.snapshotAt);
+    updated.textContent = `Data as of ${at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} (${M.timeAgo(state.snapshotAt, now)})`;
+    updated.title = `Snapshot published by the ITS Dashboard workflow every 5 minutes (${at.toLocaleString()})`;
+  } else {
+    updated.textContent = '';
+  }
+  $('#refresh-now').hidden = live;
+  $('#refresh-now').href = workflowUrl();
+  $('#live-mode').checked = live;
+  const r = state.rate;
+  $('#data-source').textContent = live
+    ? 'Live from the GitHub API (your token): check runs posted by Konflux on'
+    : 'Snapshot every 5 minutes by the ITS Dashboard workflow, from check runs posted by Konflux on';
+  $('#rate').textContent = live && r ? `GitHub API ${r.remaining}/${r.limit} left` : '';
 }
 
 // ---------------------------------------------------------------------------
 // Dialogs
 // ---------------------------------------------------------------------------
-let rerunCtx = null;
-
-function openRerun(key) {
-  const ctx = cellIndex.get(key);
-  if (!ctx) return;
-  rerunCtx = { ...ctx, key };
-  const { cell, stream, row, column, sha, commit } = ctx;
-  const isTest = cell.kind === 'test';
-  $('#rerun-title').textContent = isTest
-    ? `Rerun ${column.label} · OCP ${row.ocp} · ${stream.label}`
-    : `Rebuild index · OCP ${row.ocp} · ${stream.label}`;
-
-  const facts = isTest
-    ? [['Scenario', cell.scenario], ['Snapshot', cell.snapshot || '(looked up by commit)'], ['Application', cell.application]]
-    : [['Component', cell.component], ['Pipeline', cell.pipeline]];
-  facts.push(['Commit', `${short(sha)} ${firstLine(commit?.commit?.message || '')}`]);
-  facts.push(['Last result', `${M.STATUS[cell.status].label}${cell.attempts.length > 1 ? ` (attempt ${cell.attempts.length})` : ''}`]);
-  $('#rerun-facts').innerHTML = facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
-
-  const url = safeUrl(cell.url);
-  const kb = $('#konflux-btn');
-  if (url) { kb.href = url; kb.removeAttribute('aria-disabled'); } else { kb.removeAttribute('href'); kb.setAttribute('aria-disabled', 'true'); }
-
-  $('#rerun-cmd').textContent = M.rerunCommand(cell, CONFIG.namespace, sha) || 'Not available';
-
-  const direct = $('#direct-btn');
-  const help = $('#direct-help');
-  const optDirect = $('#opt-direct');
-  direct.textContent = isTest ? 'Rerun this test now' : 'Rebuild now';
-  if (!LOCAL) {
-    direct.disabled = true;
-    optDirect.classList.add('disabled');
-    help.innerHTML = 'Only in local mode. The Konflux API only accepts browser calls from <code>localhost</code>. Run <code>make serve</code> and open <code>http://localhost:8080</code>.';
-  } else if (!store.kxToken) {
-    direct.disabled = true;
-    optDirect.classList.add('disabled');
-    help.innerHTML = 'Add your Konflux token (<code>oc whoami -t</code>) in <a href="#" data-open="settings">Settings</a>.';
-  } else {
-    direct.disabled = false;
-    optDirect.classList.remove('disabled');
-    help.textContent = isTest
-      ? 'Calls the Konflux API with your token and labels the snapshot. Only this scenario reruns.'
-      : 'Annotates the component with build.appstudio.openshift.io/request=trigger-pac-build.';
-  }
-  $('#rerun-note').textContent = isTest
-    ? 'Only this one scenario reruns, on the same snapshot. The new attempt shows up here once Konflux reports it (usually within a minute or two).'
-    : 'A Konflux rebuild builds the current HEAD of the branch for this OCP index, which may be newer than the commit shown.';
-  $('#rerun-dialog').showModal();
-}
-
-async function doDirectRerun() {
-  if (!rerunCtx) return;
-  const { cell, sha, key, column, row } = rerunCtx;
-  const btn = $('#direct-btn');
-  btn.disabled = true;
-  const original = btn.textContent;
-  btn.textContent = 'Working…';
-  try {
-    if (cell.kind === 'test') {
-      const res = await rerunTest(cell, sha, (pending) => { btn.textContent = `Waiting: ${pending} pending…`; });
-      state.requested[key] = Date.now();
-      persistRequested();
-      $('#rerun-dialog').close();
-      const snapUrl = `${CONFIG.konfluxUI}/ns/${CONFIG.namespace}/applications/${cell.application}/snapshots/${res.snapshot}`;
-      toast(res.already
-        ? `Rerun of ${esc(column.label)} on OCP ${esc(row.ocp)} was already requested.`
-        : `Rerun requested for ${esc(column.label)} on OCP ${esc(row.ocp)}. <a href="${esc(snapUrl)}" target="_blank" rel="noopener">Snapshot ↗</a>`);
-      fastUntil = Date.now() + 5 * 60e3;
-      render();
-      schedule();
-      if (!res.already) {
-        waitForPickup(res.snapshot, cell.scenario).then((ok) => {
-          toast(ok
-            ? `Konflux picked up the ${esc(column.label)} rerun for OCP ${esc(row.ocp)}.`
-            : `The rerun label is still pending on ${esc(res.snapshot)} after 90s. Check the snapshot in Konflux.`, { error: !ok });
-        });
-      }
-    } else {
-      await rebuild(cell);
-      state.requested[key] = Date.now();
-      persistRequested();
-      $('#rerun-dialog').close();
-      toast(`Rebuild requested for ${esc(cell.component)}.`);
-      fastUntil = Date.now() + 5 * 60e3;
-      render();
-      schedule();
-    }
-  } catch (e) {
-    toast(esc(e.message), { error: true, ms: 10000 });
-  } finally {
-    btn.disabled = false;
-    btn.textContent = original;
-  }
-}
-
 function openAttempts(key) {
   const ctx = cellIndex.get(key);
   if (!ctx) return;
-  const { cell, column, row } = ctx;
+  const { cell, column, row, application } = ctx;
   const now = Date.now();
   $('#attempts-title').textContent = `${column.label} · OCP ${row.ocp}: ${cell.attempts.length} attempts`;
   $('#attempts-list').innerHTML = cell.attempts.map((a, i) => {
-    const url = safeUrl(a.run.details_url || a.run.html_url);
+    const url = safeUrl(M.konfluxRunUrl(a.run.details_url || a.run.html_url, application, CONFIG));
     const st = M.STATUS[a.status];
     return `<li>
       <span class="chip">${icon(a.status)}${esc(st.label)}${i === 0 ? ' <span class="muted">(latest)</span>' : ''}</span>
@@ -694,16 +576,6 @@ function openAttempts(key) {
 
 function openSettings() {
   $('#gh-token').value = store.ghToken;
-  const fs = $('#konflux-fieldset');
-  $('#kx-token').value = store.kxToken;
-  $('#kx-status').textContent = '';
-  if (LOCAL) {
-    fs.disabled = false;
-    $('#kx-help').innerHTML = `Used for “Rerun now”. Kept for this browser tab session only. Needs <code>patch</code> on snapshots in <code>${esc(CONFIG.namespace)}</code>.`;
-  } else {
-    fs.disabled = true;
-    $('#kx-help').innerHTML = 'Only used when this page runs on <code>localhost</code> (<code>make serve</code>). The Konflux API rejects browser calls from other sites.';
-  }
   $('#settings-dialog').showModal();
 }
 
@@ -738,7 +610,6 @@ function init() {
     if (!t) return;
     if (t.dataset.tab) { e.preventDefault(); setTab(t.dataset.tab); }
     else if (t.dataset.view) { e.preventDefault(); setView(t.dataset.view); }
-    else if (t.dataset.act === 'rerun') openRerun(t.dataset.key);
     else if (t.dataset.act === 'attempts') openAttempts(t.dataset.key);
     else if (t.dataset.open === 'settings') {
       e.preventDefault();
@@ -755,7 +626,8 @@ function init() {
     else state.pinnedSha[stream.id] = sel.value;
     if (state.view === stream.id) writeHash();
     render();
-    if (!state.runs.has(sel.value)) {
+    // Snapshot mode has no API access; older commits say "live mode only".
+    if (state.mode === 'live' && !state.runs.has(sel.value)) {
       try { state.runs.set(sel.value, await fetchCheckRuns(sel.value)); } catch (err) { stream.error = err; }
       render();
     }
@@ -768,6 +640,7 @@ function init() {
   });
   $('#refresh-btn').addEventListener('click', () => refresh().then(schedule));
   $('#auto-refresh').addEventListener('change', schedule);
+  $('#live-mode').addEventListener('change', (e) => setMode(e.target.checked ? 'live' : 'snapshot'));
   $('#theme-btn').addEventListener('click', () => {
     const dark = document.documentElement.dataset.theme
       ? document.documentElement.dataset.theme === 'dark'
@@ -778,47 +651,25 @@ function init() {
   });
   $('#settings-btn').addEventListener('click', openSettings);
 
-  $('#direct-btn').addEventListener('click', doDirectRerun);
-  $('#copy-btn').addEventListener('click', async () => {
-    const text = $('#rerun-cmd').textContent;
-    try {
-      await navigator.clipboard.writeText(text);
-      $('#copy-btn').textContent = 'Copied';
-      setTimeout(() => { $('#copy-btn').textContent = 'Copy'; }, 1500);
-    } catch {
-      const range = document.createRange();
-      range.selectNodeContents($('#rerun-cmd'));
-      getSelection().removeAllRanges();
-      getSelection().addRange(range);
-    }
-  });
-
   $('#settings-form').addEventListener('submit', (e) => {
     if (e.submitter?.value !== 'save') return;
     const gt = $('#gh-token').value.trim();
     const changedGh = gt !== store.ghToken;
     store.ghToken = gt;
-    if (LOCAL) store.kxToken = $('#kx-token').value.trim();
-    if (changedGh) { etagCache.clear(); state.rateLimitedUntil = 0; refresh().then(schedule); }
+    if (changedGh) {
+      etagCache.clear();
+      state.rateLimitedUntil = 0;
+      if (!gt && state.mode === 'live') { setMode('snapshot'); return; }
+      if (state.mode === 'live') refresh().then(schedule);
+    }
     render();
   });
   $('#settings-clear').addEventListener('click', () => {
     store.ghToken = '';
-    store.kxToken = '';
     $('#gh-token').value = '';
-    $('#kx-token').value = '';
     etagCache.clear();
-    render();
-  });
-  $('#kx-test').addEventListener('click', async () => {
-    const out = $('#kx-status');
-    out.textContent = 'Checking…';
-    try {
-      const { user, canRerun } = await checkKonfluxAccess($('#kx-token').value.trim());
-      out.textContent = canRerun ? `✓ ${user}: can rerun` : `${user}: no patch access on snapshots`;
-    } catch (e) {
-      out.textContent = e.message;
-    }
+    if (state.mode === 'live') setMode('snapshot');
+    else render();
   });
 
   window.addEventListener('hashchange', () => { readHash(); applyTab(); render(); });

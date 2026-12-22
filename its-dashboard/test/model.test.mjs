@@ -4,9 +4,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  buildMatrix, classifyRun, parseBuildRun, parseTestRun, snapshotFromRun,
-  streamFromBranch, releaseBranchesFromRefs, rerunCommand, columnMeta, snapshotSelector,
+  buildMatrix, classifyRun, parseBuildRun, parseTestRun,
+  streamFromBranch, releaseBranchesFromRefs, columnMeta, konfluxRunUrl,
 } from '../public/model.js';
+import { buildSnapshot } from '../public/github.js';
 
 const fixture = (n) => JSON.parse(readFileSync(new URL(`./fixtures/${n}.json`, import.meta.url)));
 
@@ -45,12 +46,6 @@ test('classifyRun maps neutral optional scenarios by title', () => {
   assert.equal(classifyRun({ status: 'queued' }, now), 'queued');
 });
 
-test('snapshotFromRun', () => {
-  const run = { output: { summary: 'Integration test for component operator-1-23-index-4-22 snapshot openshift-pipelines-index-4-22-1-23-20261222-053555-000 and optional scenario x has failed' } };
-  assert.equal(snapshotFromRun(run), 'openshift-pipelines-index-4-22-1-23-20261222-053555-000');
-  assert.equal(snapshotFromRun({ output: { summary: 'Konflux has successfully validated your commit.' } }), null);
-});
-
 test('release 1.23 matrix: latest attempt wins, reruns counted', () => {
   const runs = fixture('release-1-23');
   const now = Date.parse('2026-12-22T06:40:00Z');
@@ -65,11 +60,13 @@ test('release 1.23 matrix: latest attempt wins, reruns counted', () => {
   assert.equal(upg.latest.id, 157408815015, 'newest attempt is the rerun');
   assert.equal(upg.status, 'fail');
   assert.equal(upg.attempts[1].status, 'fail');
-  assert.equal(upg.snapshot, 'openshift-pipelines-index-4-20-1-23-20261222-053555-000');
   assert.equal(upg.application, 'openshift-pipelines-index-4-20-1-23');
   assert.equal(rows.find((r) => r.ocp === '4.21').tests['enterprise-contract'].status, 'warn');
-  assert.match(rerunCommand(upg, 'ns'), /^oc label snapshot openshift-pipelines-index-4-20-1-23-20261222-053555-000 -n ns test\.appstudio\.openshift\.io\/run=openshift-pipelines-index-4-20-1-23-upgrade-tests-amd64$/);
-  assert.match(rerunCommand(r420.build, 'ns'), /^oc annotate component operator-1-23-index-4-20 -n ns build\.appstudio\.openshift\.io\/request=trigger-pac-build --overwrite$/);
+  const cfg = { konfluxUI: 'https://ui', namespace: 'ns' };
+  assert.equal(konfluxRunUrl(upg.url, upg.application, cfg),
+    'https://ui/ns/ns/applications/openshift-pipelines-index-4-20-1-23/pipelineruns/' + upg.url.split('/').pop());
+  assert.match(konfluxRunUrl(r420.build.url, r420.application, cfg),
+    /^https:\/\/ui\/ns\/ns\/applications\/openshift-pipelines-index-4-20-1-23\/pipelineruns\/operator-1-23-index-4\.20-on-push-/);
 });
 
 test('hiddenTypes drops Enterprise Contract from columns and counts', () => {
@@ -102,13 +99,51 @@ test('next matrix parses', () => {
   for (const r of rows) assert.match(r.application, /^openshift-pipelines-index-\d+-\d+-next$/);
 });
 
-test('rerunCommand falls back to snapshot lookup by commit', () => {
-  const cell = { kind: 'test', snapshot: null, scenario: 'openshift-pipelines-index-4-22-next-upgrade-tests-amd64', application: 'openshift-pipelines-index-4-22-next' };
-  const cmd = rerunCommand(cell, 'ns', 'abc123');
-  assert.match(cmd, /-l appstudio\.openshift\.io\/application=openshift-pipelines-index-4-22-next,pac\.test\.appstudio\.openshift\.io\/sha=abc123 /);
-  assert.match(cmd, /test\.appstudio\.openshift\.io\/run=openshift-pipelines-index-4-22-next-upgrade-tests-amd64$/);
-  assert.equal(rerunCommand(cell, 'ns'), null);
-  assert.equal(snapshotSelector('app', 'sha'), 'appstudio.openshift.io/application=app,pac.test.appstudio.openshift.io/sha=sha,pac.test.appstudio.openshift.io/event-type=push');
+test('buildSnapshot: streams, commits, runs for the newest N commits', async () => {
+  const cfg = { operatorRepo: 'o/r', indexPath: 'p', fixedStreams: ['nightly'], maxReleaseStreams: 1, commitsPerStream: 4 };
+  const runs = fixture('release-1-23');
+  const calls = [];
+  const commit = (sha) => ({ sha, commit: { message: `msg ${sha}\nbody`, committer: { date: '2026-12-22T05:00:00Z' } }, author: { login: 'bot' } });
+  const gh = async (path) => {
+    calls.push(path);
+    if (path.includes('/git/matching-refs/')) return [{ ref: 'refs/heads/release-v1.23.x' }, { ref: 'refs/heads/release-v1.22.x' }];
+    if (path.includes('/commits?')) return ['a1', 'a2', 'a3', 'a4'].map(commit);
+    if (path.includes('/check-runs')) return { total_count: runs.length, check_runs: runs.map((r) => ({ ...r, app: { big: 'x' } })) };
+    throw new Error(`unexpected ${path}`);
+  };
+  const snap = await buildSnapshot(gh, cfg, { runsPerStream: 2, now: () => new Date('2026-12-22T06:00:00Z') });
+  assert.deepEqual(snap.streams.map((s) => s.branch), ['nightly', 'release-v1.23.x']);
+  assert.deepEqual(snap.streams[0].commits[0], { sha: 'a1', message: 'msg a1', date: '2026-12-22T05:00:00Z', author: 'bot' });
+  assert.deepEqual(Object.keys(snap.runs).sort(), ['a1', 'a2'], 'runs only for the newest 2 commits');
+  assert.equal(snap.runs.a1[0].app, undefined, 'runs are trimmed');
+  assert.equal(snap.generatedAt, '2026-12-22T06:00:00.000Z');
+  // trimmed runs still classify and parse the same
+  const { rows } = buildMatrix(snap.runs.a1, { suffix: '1-23', now: Date.parse('2026-12-22T06:40:00Z') });
+  assert.equal(rows.find((r) => r.ocp === '4.20').tests['upgrade-tests-amd64'].status, 'fail');
+  assert.equal(calls.filter((p) => p.includes('/check-runs')).length, 2 * 2, '2 streams x 2 commits');
+});
+
+test('buildSnapshot keeps going when one stream fails', async () => {
+  const cfg = { operatorRepo: 'o/r', indexPath: 'p', fixedStreams: ['nightly', 'next'], maxReleaseStreams: 0, commitsPerStream: 1 };
+  const gh = async (path) => {
+    if (path.includes('/git/matching-refs/')) return [];
+    if (path.includes('sha=next')) throw new Error('boom');
+    if (path.includes('/commits?')) return [{ sha: 'n1', commit: { message: 'm', committer: { date: 'd' } } }];
+    return { total_count: 0, check_runs: [] };
+  };
+  const snap = await buildSnapshot(gh, cfg);
+  assert.equal(snap.streams[0].error, null);
+  assert.equal(snap.streams[1].error, 'boom');
+  assert.deepEqual(snap.streams[1].commits, []);
+});
+
+test('konfluxRunUrl', () => {
+  const cfg = { konfluxUI: 'https://ui', namespace: 'tenant' };
+  assert.equal(konfluxRunUrl('https://ui/ns/tenant/pipelinerun/run-abc', 'app-1', cfg), 'https://ui/ns/tenant/applications/app-1/pipelineruns/run-abc');
+  assert.equal(konfluxRunUrl('https://ui/ns/tenant/applications/x/pipelineruns/run-abc?tab=logs', 'app-1', cfg), 'https://ui/ns/tenant/applications/app-1/pipelineruns/run-abc');
+  assert.equal(konfluxRunUrl('https://github.com/o/r/runs/1', 'app-1', cfg), 'https://github.com/o/r/runs/1', 'non-Konflux URL kept');
+  assert.equal(konfluxRunUrl('https://ui/ns/tenant/pipelinerun/run-abc', null, cfg), 'https://ui/ns/tenant/pipelinerun/run-abc', 'no app: keep original');
+  assert.equal(konfluxRunUrl(null, 'app', cfg), null);
 });
 
 test('streams', () => {

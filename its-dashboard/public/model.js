@@ -2,9 +2,6 @@
 // per-OCP matrix of build + integration-test cells. No DOM, no fetch, so it
 // can be unit-tested with Node (see test/model.test.mjs).
 
-export const RUN_LABEL = 'test.appstudio.openshift.io/run';
-export const BUILD_REQUEST_ANNOTATION = 'build.appstudio.openshift.io/request';
-
 // Columns that are always shown, even before any test has reported.
 export const DEFAULT_COLUMNS = ['acceptance-tests-amd64', 'upgrade-tests-amd64'];
 
@@ -78,12 +75,6 @@ export function columnMeta(key) {
   const base = KNOWN_COLUMNS[type]?.label
     || type.replace(/-tests?/g, '').split('-').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
   return { key, label: owner ? `${base} (${owner})` : base, order: owner ? 200 : 100 };
-}
-
-/** Snapshot name, from the integration-service summary text. */
-export function snapshotFromRun(run) {
-  const m = /\bsnapshot\s+([a-z0-9][a-z0-9.-]*[a-z0-9])\b/.exec(run?.output?.summary || '');
-  return m ? m[1] : null;
 }
 
 /**
@@ -205,11 +196,7 @@ export function buildMatrix(runs, { now = Date.now(), staleHours = 4, commitTime
       scenario: meta.scenario,
       application: meta.application,
       component: meta.component,
-      snapshot: null,
     });
-    const cell = row(ocp).tests[column];
-    // Snapshot of the newest attempt that names one (reruns reuse it).
-    cell.snapshot = cell.attempts.map((a) => snapshotFromRun(a.run)).find(Boolean) || null;
   }
 
   const cols = [...columns].map(columnMeta).sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
@@ -269,32 +256,15 @@ export function streamTone(counts) {
 }
 
 /**
- * `oc` command that reruns one cell. A test rerun labels the Snapshot with the
- * scenario name, exactly like the Konflux UI "Rerun" action; only that one
- * scenario reruns. No --overwrite: it must not clobber another pending rerun.
+ * Konflux UI page of a pipeline run, in the application-scoped form
+ * (/ns/<ns>/applications/<app>/pipelineruns/<run>). That page has
+ * Actions -> Rerun, which reruns only this scenario on the same snapshot.
+ * Falls back to the given URL when it doesn't name a pipeline run.
  */
-export function rerunCommand(cell, namespace, sha = null) {
-  if (cell.kind === 'build') {
-    return `oc annotate component ${cell.component} -n ${namespace} ${BUILD_REQUEST_ANNOTATION}=trigger-pac-build --overwrite`;
-  }
-  if (cell.kind !== 'test') return null;
-  if (cell.snapshot) {
-    return `oc label snapshot ${cell.snapshot} -n ${namespace} ${RUN_LABEL}=${cell.scenario}`;
-  }
-  if (sha) {
-    const sel = `appstudio.openshift.io/application=${cell.application},pac.test.appstudio.openshift.io/sha=${sha}`;
-    return `oc label -n ${namespace} $(oc get snapshot -n ${namespace} -l ${sel} --sort-by=.metadata.creationTimestamp -o name | tail -1) ${RUN_LABEL}=${cell.scenario}`;
-  }
-  return null;
-}
-
-/** Label selector to find the push Snapshot of an application for a commit. */
-export function snapshotSelector(application, sha) {
-  return [
-    `appstudio.openshift.io/application=${application}`,
-    `pac.test.appstudio.openshift.io/sha=${sha}`,
-    'pac.test.appstudio.openshift.io/event-type=push',
-  ].join(',');
+export function konfluxRunUrl(url, application, { konfluxUI, namespace }) {
+  const name = /\/pipelineruns?\/([^/?#]+)/.exec(url || '')?.[1];
+  if (!name || !application) return url || null;
+  return `${konfluxUI}/ns/${namespace}/applications/${application}/pipelineruns/${name}`;
 }
 
 export function formatDuration(ms) {

@@ -14,13 +14,19 @@ export const CONFIG = {
 
   namespace: 'tekton-ecosystem-tenant',
   konfluxUI: 'https://konflux-ui.apps.kflux-prd-rh02.0fk9.p1.openshiftapps.com',
-  // Called directly from the browser only in local mode (page served from
-  // localhost): the cluster's CORS policy only allows localhost origins.
-  konfluxAPI: 'https://api.kflux-prd-rh02.0fk9.p1.openshiftapps.com:6443',
 
-  // Auto-refresh interval (seconds). Unauthenticated GitHub API = 60 req/h,
-  // so the interval is longer without a token.
-  refreshSeconds: { withToken: 60, anonymous: 180 },
+  // Default mode: the page reads its-data.json, a snapshot published every
+  // 5 minutes by this workflow (with the workflow's GITHUB_TOKEN). "Refresh
+  // now" links to it so anyone can run it on demand.
+  dataWorkflow: { repo: 'openshift-pipelines/hack', file: 'its-dashboard.yaml' },
+  dataFile: 'its-data.json',
+  // Commits per stream whose check runs are in the snapshot (the commit picker
+  // lists more; older ones need live mode).
+  snapshotCommitsWithRuns: 3,
+  // How often the page re-reads the snapshot / polls GitHub in live mode (s).
+  refreshSeconds: { snapshot: 60, live: 60 },
+  // Warn when the snapshot is older than this (scheduled runs can lag).
+  staleSnapshotMinutes: 20,
   // A test still "in progress" after this many hours is flagged as stuck.
   staleHours: 4,
   // Scenario types (suffix after the application name) left off the dashboard.
