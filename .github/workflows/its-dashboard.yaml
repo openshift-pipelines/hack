@@ -1,16 +1,20 @@
-# ITS Monitor - test and deploy
+# ITS Monitor - test, refresh data, deploy
 #
 # Publishes the hack repo's GitHub Pages site:
 #   https://openshift-pipelines.github.io/hack/                     ITS Monitor
 #   https://openshift-pipelines.github.io/hack/component-monitor/   Component Monitor (a tab in it)
 #
+# Every 5 minutes (and on "Run workflow", which the dashboard's "Refresh now"
+# button links to) it fetches the Konflux check runs for every stream with this
+# workflow's GITHUB_TOKEN, writes its-data.json and redeploys the site. Viewers
+# then need no GitHub token and hit no API rate limits; Live mode in the page
+# is optional and uses the viewer's own token.
+#
 # The repo has one Pages site, and each deploy replaces all of it. This workflow
 # and component-monitor.yaml therefore build the same full site with
-# its-dashboard/assemble-site.sh. Here the Component Monitor data.json is
-# carried over from the live site.
+# its-dashboard/assemble-site.sh, each carrying over the other's data file.
 #
-# No secrets: the dashboard reads public GitHub data in the browser.
-# Prerequisite: Settings > Pages > Source = "GitHub Actions" (already set for Component Monitor).
+# Prerequisite: Settings > Pages > Source = "GitHub Actions" (already set).
 
 name: ITS Dashboard
 
@@ -27,6 +31,8 @@ on:
       - 'its-dashboard/**'
       - 'component-monitor/index.html'
       - '.github/workflows/its-dashboard.yaml'
+  schedule:
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -34,20 +40,26 @@ permissions:
 
 jobs:
   test:
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Unit tests and syntax checks
         run: make -C its-dashboard check test
-      - name: Assemble site (smoke test)
+      - name: Generate data and assemble site (smoke test)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          its-dashboard/assemble-site.sh "$RUNNER_TEMP/site"
+          node its-dashboard/generate-data.mjs "$RUNNER_TEMP/its-data.json"
+          ITS_DATA_FILE="$RUNNER_TEMP/its-data.json" its-dashboard/assemble-site.sh "$RUNNER_TEMP/site"
           test -f "$RUNNER_TEMP/site/index.html"
+          test -f "$RUNNER_TEMP/site/its-data.json"
           test -f "$RUNNER_TEMP/site/component-monitor/index.html"
 
   deploy:
-    if: github.event_name != 'pull_request'
     needs: test
+    # Runs on push, schedule and manual dispatch; test is skipped for the latter two.
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.test.result != 'failure' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -61,9 +73,14 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Generate ITS data
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node its-dashboard/generate-data.mjs "$RUNNER_TEMP/its-data.json"
       - name: Assemble site
         env:
           PAGES_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+          ITS_DATA_FILE: ${{ runner.temp }}/its-data.json
         run: its-dashboard/assemble-site.sh _site
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5

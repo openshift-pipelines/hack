@@ -3,3 +3,5 @@
 component-monitor/data.json
 component-monitor/__pycache__/
 its-dashboard/_site/
+its-dashboard/its-data.json
+its-dashboard/.its-data.json

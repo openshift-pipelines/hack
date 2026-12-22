@@ -13,18 +13,27 @@ For each stream it shows the newest commit that touches `.konflux/olm-catalog/in
 rebuilds the index images and then runs the acceptance, upgrade and Enterprise
 Contract scenarios on each OCP version.
 
-- Index build status per OCP, visible as soon as Konflux reports it (usually within a minute of the push)
+- Index build status per OCP, from the 5-minute snapshot (or within about a minute of the push in Live mode)
 - Every test scenario per OCP: acceptance, upgrade, plus any extra scenarios (e.g. ginkgo), discovered automatically. Enterprise Contract is hidden (`hiddenTestTypes` in `config.js`).
 - A link to the Konflux pipeline run for every cell, passed or failed
 - Attempt history: a rerun shows up as another attempt on the same cell
 - A commit picker to look at older index commits; links can be shared (`#s=release-v1.23.x&c=<sha>`)
-- **Rerun** for a single scenario (see below)
+- **Rerun ↗**: opens the run in Konflux to rerun that one scenario (see below)
 
 ## How it works
 
-The page is static and has no backend. It reads the **GitHub check runs** that
-Konflux posts on each operator commit, using the public GitHub API from the browser.
-Reading needs no Konflux credentials.
+The page is static and has no backend. Its data is the **GitHub check runs** that
+Konflux posts on each operator commit. Reading it needs no Konflux credentials.
+There are two modes:
+
+| Mode | Data source | Freshness | Viewer needs |
+|---|---|---|---|
+| **Snapshot** (default) | `its-data.json`, published every 5 minutes by the [ITS Dashboard workflow](../.github/workflows/its-dashboard.yaml) using its own `GITHUB_TOKEN` | about 5–15 min (scheduled runs can lag); **Refresh now ↗** opens the workflow so you can run it right away | nothing |
+| **Live** (toggle in the top bar) | the GitHub API, straight from the browser | about 1 min | own GitHub token (Settings), no scopes needed |
+
+In snapshot mode the browser makes no GitHub API calls, so there are no rate
+limits for anyone. The snapshot has check runs for the latest 3 index commits of
+each stream; older commits in the picker need Live mode.
 
 | Check run name | Meaning |
 |---|---|
@@ -36,48 +45,37 @@ the check run title (`Failed`, `Warning`, ...), and the dashboard reads it from 
 
 ## Rerunning one test
 
-A rerun adds the label `test.appstudio.openshift.io/run=<scenario>` to the test's
-Snapshot. This is exactly what the Konflux UI **Rerun** action does. Only that one
-scenario reruns, on the same snapshot. The rerun dialog offers three ways to do it:
+Every cell links to its Konflux pipeline run. **Rerun ↗** opens that run in
+Konflux (`/ns/<ns>/applications/<app>/pipelineruns/<run>`), where *Actions →
+Rerun* reruns only that scenario, on the same snapshot. It uses your own Konflux
+login and permissions; the dashboard holds no Konflux credentials. This still
+works after the pipeline run is pruned from the cluster, as long as the snapshot
+exists (about a month).
 
-| Option | Where it works | Credentials |
-|---|---|---|
-| **Rerun from Konflux**: opens the pipeline run; click *Actions → Rerun* | anywhere | your Konflux SSO login |
-| **Rerun with oc**: copies `oc label snapshot … test.appstudio.openshift.io/run=<scenario>` | anywhere | your `oc login` |
-| **Rerun now**: one click, calls the Konflux API directly | **local mode only** | your `oc whoami -t` token |
+For a failed index build, Rerun opens the build pipeline run. A Konflux rebuild
+builds the **current HEAD** of the branch for that OCP index.
 
-"Rerun now" only works when the page is served from `localhost`. The Konflux API
-server's CORS policy accepts browser calls from `localhost` origins only; calls from
-`*.github.io` are rejected with 403. The patch includes the snapshot's
-`resourceVersion`, so it never overwrites another rerun that's still pending on the
-same snapshot.
-
-For index builds, the rebuild option annotates the Component with
-`build.appstudio.openshift.io/request=trigger-pac-build`. That builds the
-**current HEAD** of the branch for that OCP index.
-
-## Local mode / testing before you push
+## Testing locally before you push
 
 ```sh
 make -C its-dashboard serve     # http://localhost:8080
 ```
 
-This builds **the same site the workflows deploy** (ITS Monitor plus the Component
-Monitor tab, with Component Monitor's live `data.json`) into `its-dashboard/_site`
-and serves it.
+This builds **the same site the workflows deploy** into `its-dashboard/_site` and
+serves it:
+- ITS Monitor, with a fresh `its-data.json` generated through your `gh` login
+- the Component Monitor tab, with its live `data.json`
 
-To enable **Rerun now**, open **Settings** and paste the output of `oc whoami -t`,
-logged in to `kflux-prd-rh02`. Click **Check access** to confirm you can patch
-snapshots in `tekton-ecosystem-tenant`. The token is kept in `sessionStorage`
-(this tab only).
+Re-run it to refresh the snapshot. `make -C its-dashboard data` writes just the
+snapshot.
 
-## GitHub API limits
+## Live mode token
 
-Without a token the GitHub API allows 60 requests/hour per IP. The page caches with
-ETags (unchanged responses don't count) and refreshes every 3 minutes. To refresh
-every minute, add a GitHub token in **Settings**. Use a token with **no scopes**: the
-data is public. The token is stored in this browser's `localStorage`, which other
-pages on the same `*.github.io` origin can read.
+Live mode needs a GitHub token: anonymous API access is 60 requests/hour per IP,
+shared by everyone behind the same VPN egress. Create a classic token with **no
+scopes** ([link](https://github.com/settings/tokens/new?description=ITS%20Monitor&scopes=)),
+since the data is public, and paste it in **Settings**. It's stored in this
+browser's `localStorage`, which other pages on the same `*.github.io` origin can read.
 
 ## Hosting
 
@@ -87,11 +85,13 @@ Both workflows that deploy build the full site with
 
 | Path | Content | Deployed by |
 |---|---|---|
-| `/` | ITS Monitor (`its-dashboard/public`) | both |
+| `/` | ITS Monitor (`its-dashboard/public`) and its `its-data.json` snapshot | both |
 | `/component-monitor/` | Component Monitor, with its generated `data.json` | both |
 
-- [`its-dashboard.yaml`](../.github/workflows/its-dashboard.yaml): on PRs, runs tests and an assembly smoke test. On pushes to `main` (or a manual dispatch), also deploys. It copies Component Monitor's `data.json` over from the live site. No secrets.
-- [`component-monitor.yaml`](../.github/workflows/component-monitor.yaml): regenerates `data.json` (needs `KONFLUX_TOKEN`) and deploys the same layout.
+- [`its-dashboard.yaml`](../.github/workflows/its-dashboard.yaml)
+  - On PRs: runs the tests, generates a snapshot and assembles the site (smoke test).
+  - Every 5 minutes, on pushes to `main` and on *Run workflow*: generates `its-data.json` with the workflow's `GITHUB_TOKEN` (about 21 API requests per run) and deploys. It carries Component Monitor's `data.json` over from the live site.
+- [`component-monitor.yaml`](../.github/workflows/component-monitor.yaml): regenerates `data.json` (needs `KONFLUX_TOKEN`) and deploys the same layout, carrying `its-data.json` over from the live site.
 
 ## Configuration
 
@@ -113,7 +113,9 @@ the files as ES modules for Node.
 | File | Role |
 |---|---|
 | `public/model.js` | Pure logic: parses check runs, classifies status, builds the matrix |
-| `public/app.js` | Fetching, rendering, rerun actions, app tabs |
+| `public/github.js` | GitHub data loading, shared by Live mode and the snapshot generator |
+| `public/app.js` | Snapshot/Live loading, rendering, rerun actions, app tabs |
+| `generate-data.mjs` | Writes `its-data.json` (run by the workflow every 5 minutes) |
 | `public/config.js` | Settings |
 | `assemble-site.sh` | Builds the combined Pages site (used by both workflows) |
 | `test/` | `node --test` tests with fixtures captured from `openshift-pipelines/operator` |

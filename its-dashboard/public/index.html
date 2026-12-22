@@ -28,14 +28,18 @@
     </div>
     <div class="topbar-actions">
       <span class="its-only" id="its-actions">
-        <span id="mode-badge" class="mode-badge" hidden></span>
         <span id="updated" class="updated" aria-live="polite"></span>
-        <button id="refresh-btn" class="icon-btn" type="button" title="Refresh now" aria-label="Refresh now">
+        <a id="refresh-now" class="btn small" target="_blank" rel="noopener" title="Run the ITS Dashboard workflow in GitHub Actions to publish fresh data now">Refresh now ↗</a>
+        <button id="refresh-btn" class="icon-btn" type="button" title="Reload data" aria-label="Reload data">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
         <label class="switch" title="Auto-refresh">
           <input id="auto-refresh" type="checkbox" checked>
           <span>Auto</span>
+        </label>
+        <label class="switch" title="Live mode: read the GitHub API directly with your own token (Settings) instead of the 5-minute snapshot">
+          <input id="live-mode" type="checkbox">
+          <span>Live</span>
         </label>
       </span>
       <a id="cm-standalone" class="standalone-link" href="component-monitor/" target="_blank" rel="noopener" hidden>Open standalone ↗</a>
@@ -74,7 +78,7 @@
   </main>
 
   <footer class="footer">
-    Data: GitHub check runs posted by Konflux on
+    <span id="data-source">Check runs posted by Konflux on</span>
     <a id="repo-link" href="#" target="_blank" rel="noopener">openshift-pipelines/operator</a>
     for commits touching <code id="path-label"></code>.
     <span id="rate"></span>
@@ -83,35 +87,6 @@
 
   <!-- Component Monitor tab: the existing page, embedded unchanged -->
   <section id="components-view" class="components-view" hidden></section>
-
-  <!-- Rerun dialog -->
-  <dialog id="rerun-dialog" class="dialog">
-    <form method="dialog" class="dialog-body">
-      <header class="dialog-head">
-        <h2 id="rerun-title">Rerun</h2>
-        <button class="icon-btn" value="cancel" aria-label="Close">✕</button>
-      </header>
-      <dl id="rerun-facts" class="facts"></dl>
-      <div class="rerun-options">
-        <section class="option" id="opt-direct">
-          <h3>Rerun now</h3>
-          <p id="direct-help" class="muted"></p>
-          <button type="button" id="direct-btn" class="btn primary">Rerun now</button>
-        </section>
-        <section class="option">
-          <h3>Rerun from Konflux</h3>
-          <p class="muted">Opens the pipeline run in Konflux. Use <b>Actions → Rerun</b> there (your own Konflux login).</p>
-          <a id="konflux-btn" class="btn" target="_blank" rel="noopener">Open in Konflux ↗</a>
-        </section>
-        <section class="option">
-          <h3>Rerun with oc</h3>
-          <p class="muted">Run while logged in to the Konflux cluster.</p>
-          <div class="cmd"><code id="rerun-cmd"></code><button type="button" id="copy-btn" class="btn small">Copy</button></div>
-        </section>
-      </div>
-      <p id="rerun-note" class="note"></p>
-    </form>
-  </dialog>
 
   <!-- Attempts popover -->
   <dialog id="attempts-dialog" class="dialog narrow">
@@ -133,23 +108,13 @@
       </header>
 
       <label class="field">
-        <span>GitHub token <em>(optional)</em></span>
-        <input id="gh-token" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_… or ghp_…">
-        <small>Raises the GitHub API limit from 60 to 5,000 requests/hour. No scopes needed (public repo). Stored in this browser only.</small>
+        <span>GitHub token <em>(only for Live mode)</em></span>
+        <input id="gh-token" type="password" autocomplete="off" spellcheck="false" placeholder="ghp_… or github_pat_…">
+        <small>Live mode reads the GitHub API directly instead of the 5-minute snapshot. Use a token with <b>no scopes</b> (<a href="https://github.com/settings/tokens/new?description=ITS%20Monitor&amp;scopes=" target="_blank" rel="noopener">create one</a>); the data is public. Stored in this browser only.</small>
       </label>
 
-      <fieldset id="konflux-fieldset" class="field">
-        <legend>Konflux token <em>(local mode)</em></legend>
-        <input id="kx-token" type="password" autocomplete="off" spellcheck="false" placeholder="paste output of: oc whoami -t">
-        <small id="kx-help"></small>
-        <div class="row">
-          <button type="button" id="kx-test" class="btn small">Check access</button>
-          <span id="kx-status" class="muted"></span>
-        </div>
-      </fieldset>
-
       <footer class="dialog-foot">
-        <button type="button" id="settings-clear" class="btn ghost">Clear tokens</button>
+        <button type="button" id="settings-clear" class="btn ghost">Clear token</button>
         <button value="save" id="settings-save" class="btn primary">Save</button>
       </footer>
     </form>

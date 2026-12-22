@@ -123,12 +123,7 @@ button, input, select { font: inherit; color: inherit; }
 .components-view iframe { display: block; width: 100%; height: 100%; border: 0; background: #0d1117; }
 .components-view .empty { margin: 40px auto; max-width: 560px; }
 .updated { font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; margin-right: 4px; }
-.mode-badge {
-  font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
-  background: var(--surface-2); color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--ring);
-}
-.mode-badge.on { color: var(--ink); }
-.mode-badge.on::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--good); margin-right: 6px; vertical-align: 1px; }
+ content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--good); margin-right: 6px; vertical-align: 1px; }
 
 .icon-btn {
   display: inline-grid; place-items: center;
@@ -268,13 +263,13 @@ a.chip .ext { color: var(--ink-2); font-size: 11px; font-weight: 400; }
   background: transparent; color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--ring);
 }
 .rerun svg { width: 12px; height: 12px; }
+a.rerun:hover { text-decoration: none; }
 .rerun:hover { color: var(--ink); box-shadow: inset 0 0 0 1px var(--baseline); background: var(--surface); }
 td.c-fail .rerun, td.c-stale .rerun, td.c-cancelled .rerun { color: var(--ink); background: var(--surface); }
 /* Rerun on healthy cells stays out of the way until the row is hovered. */
 td.c-pass .rerun, td.c-warn .rerun, td.c-neutral .rerun, td.c-skipped .rerun { opacity: 0; }
 .matrix tr:hover .rerun, .rerun:focus-visible { opacity: 1; }
 @media (hover: none) { td .rerun { opacity: 1 !important; } }
-.requested { font-size: 11px; color: var(--info); font-weight: 600; }
 
 .empty { padding: 28px 16px; text-align: center; color: var(--ink-2); }
 .card-error { padding: 12px 16px; font-size: 13px; background: var(--tint-critical); }
@@ -296,18 +291,6 @@ td.c-pass .rerun, td.c-warn .rerun, td.c-neutral .rerun, td.c-skipped .rerun { o
 .dialog-head h2 { margin: 0; font-size: 16px; }
 .dialog-foot { display: flex; justify-content: space-between; gap: 8px; margin-top: 16px; }
 
-.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0 0 14px; font-size: 13px; }
-.facts dt { color: var(--ink-2); }
-.facts dd { margin: 0; font-family: var(--mono); font-size: 12px; word-break: break-all; }
-
-.rerun-options { display: grid; gap: 10px; }
-.option { padding: 12px 14px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--ring); }
-.option h3 { margin: 0 0 2px; font-size: 13px; }
-.option p { margin: 0 0 10px; font-size: 12.5px; }
-.option.disabled { opacity: 0.72; }
-.cmd { display: flex; align-items: center; gap: 8px; background: var(--surface-2); border-radius: 6px; padding: 8px 8px 8px 10px; }
-.cmd code { flex: 1; font-size: 12px; word-break: break-all; }
-.note { margin: 12px 0 0; font-size: 12px; color: var(--ink-2); }
 
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
@@ -336,7 +319,6 @@ td.c-pass .rerun, td.c-warn .rerun, td.c-neutral .rerun, td.c-skipped .rerun { o
   font-family: var(--mono); font-size: 12px;
 }
 .field small { color: var(--ink-2); font-size: 12px; }
-.field .row { display: flex; align-items: center; gap: 10px; }
 
 /* ---------- Toasts ---------- */
 .toasts { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
