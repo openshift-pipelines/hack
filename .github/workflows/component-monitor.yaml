@@ -53,11 +53,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-and-deploy:
+  # Build and deploy are separate jobs (as in GitHub's Pages examples): the
+  # deploy job starts only once the uploaded site artifact is registered, and
+  # "Re-run failed jobs" re-runs just the deploy, against the same artifact.
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    # KONFLUX_TOKEN is a secret of the github-pages environment (main only).
+    environment: github-pages
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -111,38 +113,45 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RESULTS_HOST: ${{ vars.RESULTS_HOST }}
           RESULTS_TOKEN: ${{ secrets.KONFLUX_TOKEN }}
+          # Inputs go through the environment, never into the script text.
+          ENABLE_KONFLUX: ${{ inputs.enable_konflux }}
+          VERSION: ${{ inputs.version }}
+          REPOS: ${{ inputs.repos }}
         run: |
-          ENABLE_KONFLUX="${{ inputs.enable_konflux }}"
-          VERSION="${{ inputs.version }}"
-          REPOS="${{ inputs.repos }}"
-
-          ARGS=""
+          args=()
           if [[ "${ENABLE_KONFLUX:-true}" != "false" ]]; then
-            ARGS="--enable-konflux"
+            args+=(--enable-konflux)
           fi
           if [[ -n "$VERSION" ]]; then
-            ARGS="$ARGS --version $VERSION"
+            args+=(--version "$VERSION")
           fi
           if [[ -n "$REPOS" ]]; then
-            ARGS="$ARGS --repos $REPOS"
+            args+=(--repos "$REPOS")
           fi
           if [[ -n "$VERSION" || -n "$REPOS" ]]; then
-            ARGS="$ARGS --merge"
+            args+=(--merge)
           fi
-          python component-monitor/generate_data.py $ARGS
+          python component-monitor/generate_data.py "${args[@]}"
 
       # The Pages site is shared with the ITS dashboard (its-dashboard.yaml):
       # ITS Monitor at /, Component Monitor at /component-monitor/.
       - name: Assemble site
         run: its-dashboard/assemble-site.sh _site
 
-      - name: Setup Pages
-        uses: actions/configure-pages@v6
-
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5
         with:
           path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Setup Pages
+        uses: actions/configure-pages@v6
 
       - name: Deploy to GitHub Pages
         id: deployment

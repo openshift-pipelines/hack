@@ -331,12 +331,13 @@ function countsHTML(c) {
   if (c.active || c.buildsDone < c.builds) parts.push(`<span title="Running">${icon('running')}${c.active + (c.builds - c.buildsDone)}</span>`);
   if (c.warn) parts.push(`<span title="Warning">${icon('warn')}${c.warn}</span>`);
   if (c.pass) parts.push(`<span title="Passed">${icon('pass')}${c.pass}</span>`);
+  if (c.reruns) parts.push(`<span class="reruns" title="${c.reruns} rerun${c.reruns === 1 ? '' : 's'} on ${c.rerunTests} test${c.rerunTests === 1 ? '' : 's'}">${ICONS.rerun}${c.reruns}</span>`);
   return parts.join('') || '<span class="muted">no runs</span>';
 }
 
 function sumCounts(list) {
-  const out = { pass: 0, fail: 0, warn: 0, active: 0, other: 0, buildsDone: 0, builds: 0, total: 0 };
-  for (const m of list) if (m) for (const k of Object.keys(out)) out[k] += m.counts[k];
+  const out = Object.fromEntries(M.COUNT_KEYS.map((k) => [k, 0]));
+  for (const m of list) if (m) for (const k of M.COUNT_KEYS) out[k] += m.counts[k];
   return out;
 }
 
@@ -417,7 +418,14 @@ function cardHTML(stream, matrix, now) {
 function progressHTML(c) {
   const parts = [`Builds <b>${c.buildsDone}/${c.builds}</b>`];
   if (c.total) parts.push(`Tests <b>${c.total - c.active}/${c.total}</b> done`);
-  return `<div class="progress">${parts.map((p) => `<span>${p}</span>`).join('')}</div>`;
+  if (c.reruns || c.buildReruns) {
+    const most = c.mostAttempts ? ` Most: ${M.columnMeta(c.mostAttempts.column).label} on OCP ${c.mostAttempts.ocp} (${c.mostAttempts.attempts} attempts).` : '';
+    const title = `Extra attempts on this commit: ${c.reruns} test rerun${c.reruns === 1 ? '' : 's'} across ${c.rerunTests} test${c.rerunTests === 1 ? '' : 's'}${c.buildReruns ? `, ${c.buildReruns} index build rerun${c.buildReruns === 1 ? '' : 's'}` : ''}.${most}`;
+    parts.push(`<span title="${esc(title)}">Reruns <b>${c.reruns}</b>${c.rerunTests ? ` on ${c.rerunTests} test${c.rerunTests === 1 ? '' : 's'}` : ''}${c.buildReruns ? ` · builds <b>${c.buildReruns}</b>` : ''}</span>`);
+  } else if (c.total) {
+    parts.push('<span>No reruns</span>');
+  }
+  return `<div class="progress">${parts.map((p) => (p.startsWith('<span') ? p : `<span>${p}</span>`)).join('')}</div>`;
 }
 
 function rowHasProblem(r) {
@@ -470,10 +478,45 @@ function cellHTML(stream, sha, commit, row, column, cell, now, extraClass = '') 
     ? `<a class="rerun" href="${esc(url)}" target="_blank" rel="noopener" title="Opens this run in Konflux: use Actions → Rerun there" aria-label="Rerun ${esc(column.label)} on OCP ${esc(row.ocp)} in Konflux">${ICONS.rerun}Rerun ↗</a>`
     : '';
 
+  const failedStep = cell.status === 'fail' ? failedStepHTML(cell.failedTasks, key, 0) : '';
   return `<td class="${cls}"><div class="cell">
-      <div class="cell-main">${chip}<span class="cell-meta">${esc(meta)}</span></div>
+      <div class="cell-main">${chip}<span class="cell-meta">${esc(meta)}</span>${failedStep}</div>
       <div class="cell-actions">${attempts}${rerunBtn}</div>
     </div></td>`;
+}
+
+/**
+ * One short line naming the failed task(s) of a failed cell. A single cause
+ * links straight to its logs; several open the full list (each with its logs).
+ */
+function failedStepHTML(tasks, key, attempt = 0) {
+  const s = M.summarizeFailedTasks(tasks, { summaryTasks: CONFIG.summaryTasks });
+  if (!s.causes.length) return '';
+  const all = tasks.map((x) => `${x.name} (${x.reason}${x.duration ? `, ${x.duration}` : ''})`).join('\n');
+  const inner = `${ICONS.fail}<span>${esc(s.label)}</span>${s.more ? `<span class="more">+${s.more}</span>` : ''}`;
+  const single = s.causes.length === 1 ? safeUrl(s.causes[0].url) : null;
+  if (single) {
+    return `<a class="failed-step" href="${esc(single)}" target="_blank" rel="noopener" title="${esc(`Failed:\n${all}\n\nOpens its logs in Konflux`)}">${inner}</a>`;
+  }
+  return `<button type="button" class="failed-step" data-act="tasks" data-key="${esc(key)}" data-attempt="${attempt}" title="${esc(`Failed:\n${all}\n\nClick for links to each task's logs`)}">${inner}</button>`;
+}
+
+function openTasks(key, attempt) {
+  const ctx = cellIndex.get(key);
+  const a = ctx?.cell.attempts[attempt];
+  if (!a) return;
+  const tasks = a.run.failed_tasks || M.failedTasksFromText(a.run.output?.text);
+  const summary = new Set(CONFIG.summaryTasks);
+  $('#tasks-title').textContent = `${ctx.column.label} · OCP ${ctx.row.ocp}: ${tasks.length} failed task${tasks.length === 1 ? '' : 's'}`;
+  $('#tasks-list').innerHTML = tasks.map((x) => {
+    const url = safeUrl(x.url);
+    return `<li${summary.has(x.name) ? ' class="summary-task"' : ''}>
+      <span class="chip">${icon('fail')}<span class="task-name">${esc(x.name)}</span>${summary.has(x.name) ? ' <span class="muted">(summary)</span>' : ''}</span>
+      <span class="when">${esc([x.reason, x.duration].filter(Boolean).join(' · '))}</span>
+      ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener">Logs ↗</a>` : ''}
+    </li>`;
+  }).join('');
+  $('#tasks-dialog').showModal();
 }
 
 function workflowUrl() {
@@ -517,7 +560,7 @@ function openAttempts(key) {
     const st = M.STATUS[a.status];
     return `<li>
       <span class="chip">${icon(a.status)}${esc(st.label)}${i === 0 ? ' <span class="muted">(latest)</span>' : ''}</span>
-      <span class="when">started ${esc(M.timeAgo(a.run.started_at, now))} · ${esc(M.formatDuration(M.runDuration(a.run, now)))}</span>
+      <span class="when">started ${esc(M.timeAgo(a.run.started_at, now))} · ${esc(M.formatDuration(M.runDuration(a.run, now)))}${a.status === 'fail' ? failedStepHTML(a.run.failed_tasks || M.failedTasksFromText(a.run.output?.text), key, i) : ''}</span>
       ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener">Konflux ↗</a>` : ''}
     </li>`;
   }).join('');
@@ -563,6 +606,7 @@ function init() {
     if (t.dataset.tab) { e.preventDefault(); setTab(t.dataset.tab); }
     else if (t.dataset.view) { e.preventDefault(); setView(t.dataset.view); }
     else if (t.dataset.act === 'attempts') openAttempts(t.dataset.key);
+    else if (t.dataset.act === 'tasks') openTasks(t.dataset.key, Number(t.dataset.attempt || 0));
     else if (t.dataset.open === 'settings') {
       e.preventDefault();
       for (const d of document.querySelectorAll('dialog[open]')) d.close();

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   buildMatrix, classifyRun, parseBuildRun, parseTestRun,
-  streamFromBranch, releaseBranchesFromRefs, columnMeta, konfluxRunUrl,
+  streamFromBranch, releaseBranchesFromRefs, columnMeta, konfluxRunUrl, failedTasksFromText, summarizeFailedTasks,
 } from '../public/model.js';
 import { buildSnapshot } from '../public/github.js';
 
@@ -67,6 +67,95 @@ test('release 1.23 matrix: latest attempt wins, reruns counted', () => {
     'https://ui/ns/ns/applications/openshift-pipelines-index-4-20-1-23/pipelineruns/' + upg.url.split('/').pop());
   assert.match(konfluxRunUrl(r420.build.url, r420.application, cfg),
     /^https:\/\/ui\/ns\/ns\/applications\/openshift-pipelines-index-4-20-1-23\/pipelineruns\/operator-1-23-index-4\.20-on-push-/);
+});
+
+test('countCells counts reruns per commit', () => {
+  // Fixture: the 4.20 and 4.22 upgrade tests were each rerun once on this commit.
+  const runs = fixture('release-1-23');
+  const { counts } = buildMatrix(runs, { suffix: '1-23', hiddenTypes: ['enterprise-contract'], now: Date.parse('2026-12-22T07:30:00Z') });
+  assert.equal(counts.reruns, 2);
+  assert.equal(counts.rerunTests, 2);
+  assert.equal(counts.buildReruns, 0);
+  assert.deepEqual(counts.mostAttempts, { ocp: '4.20', column: 'upgrade-tests-amd64', attempts: 2 });
+  // A third attempt on one scenario: 3 reruns over 2 tests, and it becomes the "most".
+  const extra = { ...runs.find((r) => r.name.includes('4-22-1-23-upgrade')), id: 1, started_at: '2026-12-22T07:00:00Z' };
+  const more = buildMatrix([...runs, extra], { suffix: '1-23', hiddenTypes: ['enterprise-contract'] }).counts;
+  assert.equal(more.reruns, 3);
+  assert.equal(more.rerunTests, 2);
+  assert.deepEqual(more.mostAttempts, { ocp: '4.22', column: 'upgrade-tests-amd64', attempts: 3 });
+  // Build reruns are counted separately.
+  const build = { ...runs.find((r) => r.name.endsWith('operator-1-23-index-4.14-on-push')), id: 2 };
+  assert.equal(buildMatrix([...runs, build], { suffix: '1-23' }).counts.buildReruns, 1);
+});
+
+test('failedTasksFromText: integration-test table (markdown)', () => {
+  const L = 'https://ui/ns/t/pipelinerun/upg-qghhp/logs';
+  const text = [
+    '<ul><li><b>Pipelinerun</b>: <a href="https://ui/ns/t/pipelinerun/upg-qghhp">upg-qghhp</a></li></ul>',
+    '| Task | Duration | Test Suite | Status | Details | Note |',
+    '| --- | --- | --- | --- | --- | --- |',
+    `| <a href="${L}/provision-ephemeral-cluster">provision-ephemeral-cluster</a> | 17m13s |  | :heavy_check_mark: Reason: Succeeded | :heavy_check_mark: Reason: Succeeded |  |`,
+    `| <a href="${L}/release-tests-pre-upgrade">release-tests-pre-upgrade</a> | 10m20s |  | :question: Reason: StepFailed | :question: Reason: StepFailed |  |`,
+    `| <a href="${L}/verify-e2e-tests-status">verify-e2e-tests-status</a> | 5s |  | :question: Reason: StepFailed | :question: Reason: StepFailed |  |`,
+    `| <a href="${L}/collect-logs">collect-logs</a> | 9s |  | :heavy_check_mark: Reason: Succeeded | :heavy_check_mark: Reason: Succeeded |  |`,
+  ].join('\n');
+  assert.deepEqual(failedTasksFromText(text), [
+    { name: 'release-tests-pre-upgrade', url: `${L}/release-tests-pre-upgrade`, reason: 'StepFailed', duration: '10m20s' },
+    { name: 'verify-e2e-tests-status', url: `${L}/verify-e2e-tests-status`, reason: 'StepFailed', duration: '5s' },
+  ]);
+});
+
+test('failedTasksFromText: build table (Pipelines as Code HTML)', () => {
+  const L = 'https://ui/ns/t/pipelinerun/idx-hsnc5/logs';
+  const text = `<h4>Task Statuses:</h4>
+<table>
+  <tr><th>Status</th><th>Duration</th><th>Name</th></tr>
+<tr>
+<td>🟢 Succeeded</td>
+<td>5 seconds</td><td>
+[init](${L}/init)
+</td></tr>
+<tr>
+<td>🔴 Failed</td>
+<td>8 minutes</td><td>
+[fbc-target-index-pruning-check](${L}/fbc-target-index-pruning-check)
+</td></tr>
+</table>`;
+  assert.deepEqual(failedTasksFromText(text), [
+    { name: 'fbc-target-index-pruning-check', url: `${L}/fbc-target-index-pruning-check`, reason: 'Failed', duration: '8 minutes' },
+  ]);
+  assert.deepEqual(failedTasksFromText(''), []);
+  assert.deepEqual(failedTasksFromText(null), []);
+});
+
+test('summarizeFailedTasks: cause first, short label, grouped repeats', () => {
+  const t = (name) => ({ name, url: `https://ui/${name}`, reason: 'StepFailed', duration: '1m' });
+  const S = { summaryTasks: ['verify-e2e-tests-status'] };
+  const one = summarizeFailedTasks(['install-pipelines-operator', 'verify-e2e-tests-status'].map(t), S);
+  assert.equal(one.label, 'install-pipelines-operator', 'summary task dropped');
+  assert.equal(one.causes.length, 1);
+  const suites = summarizeFailedTasks(['release-tests-tls', 'release-tests-pac', 'release-tests-metrics', 'release-tests-ecosystem', 'verify-e2e-tests-status'].map(t), S);
+  assert.equal(suites.label, 'release-tests: tls · pac · metrics');
+  assert.equal(suites.more, 1);
+  assert.equal(suites.causes.length, 4);
+  const rep = summarizeFailedTasks(['build-images', 'build-images', 'build-images'].map(t), S);
+  assert.equal(rep.label, 'build-images ×3');
+  const onlySummary = summarizeFailedTasks([t('verify-e2e-tests-status')], S);
+  assert.equal(onlySummary.label, 'verify-e2e-tests-status', 'shown when nothing else failed');
+  const noPrefix = summarizeFailedTasks(['derive-channels', 'install-pre-upgrade-operator'].map(t), S);
+  assert.equal(noPrefix.label, 'derive-channels · install-pre-upgrade-operator');
+  assert.deepEqual(summarizeFailedTasks([], S), { causes: [], label: '', more: 0 });
+});
+
+test('cells expose the failed tasks of their latest attempt', () => {
+  const runs = [{
+    id: 1, name: 'Red Hat Konflux / openshift-pipelines-index-4-22-1-23-upgrade-tests-amd64 / operator-1-23-index-4-22',
+    status: 'completed', conclusion: 'neutral', started_at: '2026-12-22T05:00:00Z', completed_at: '2026-12-22T06:00:00Z',
+    details_url: 'https://ui/ns/t/pipelinerun/x', output: { title: 'Failed', summary: '' },
+    failed_tasks: [{ name: 'release-tests-pre-upgrade', url: 'https://ui/l', reason: 'StepFailed', duration: '10m' }],
+  }];
+  const { rows } = buildMatrix(runs, { suffix: '1-23' });
+  assert.equal(rows[0].tests['upgrade-tests-amd64'].failedTasks[0].name, 'release-tests-pre-upgrade');
 });
 
 test('hiddenTypes drops Enterprise Contract from columns and counts', () => {

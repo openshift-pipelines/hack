@@ -170,6 +170,8 @@ main { padding: 20px 24px 8px; max-width: 1600px; margin: 0 auto; }
 .tab-sub { font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tab-counts { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ink); }
 .tab-counts span { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.tab-counts .reruns { color: var(--ink-2); }
+.tab-counts .reruns svg { width: 12px; height: 12px; }
 
 /* ---------- Toolbar & legend ---------- */
 .toolbar {
@@ -379,3 +381,18 @@ td.c-warn { background: var(--tint-warning); }
 .digest { font-family: var(--mono); font-size: 11px; color: var(--ink-2); margin-left: 6px; }
 .cell-meta.built { white-space: normal; }
 .cell-meta a { color: var(--link); }
+
+/* Failed task under a failed cell: one short line, full list on hover. */
+button.failed-step { border: 0; padding: 0; background: none; cursor: pointer; font-family: inherit; text-align: left; }
+button.failed-step:hover > span:not(.more) { text-decoration: underline; }
+.failed-step {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 360px; margin-top: 1px;
+  font-size: 12px; line-height: 1.4; color: var(--ink); text-decoration: none;
+}
+.failed-step svg { width: 11px; height: 11px; flex: none; color: var(--critical); }
+.failed-step > span:not(.more) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+a.failed-step:hover > span:not(.more) { text-decoration: underline; }
+.failed-step .more { color: var(--ink-2); flex: none; }
+.attempts-list .failed-step { display: flex; margin-top: 2px; }
+.attempts-list .task-name { font-family: var(--mono); font-size: 12px; }
+.attempts-list li.summary-task { opacity: 0.65; }
