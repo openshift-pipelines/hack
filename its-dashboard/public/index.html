@@ -130,6 +130,17 @@
     </form>
   </dialog>
 
+  <!-- Failed tasks of one attempt -->
+  <dialog id="tasks-dialog" class="dialog narrow">
+    <form method="dialog" class="dialog-body">
+      <header class="dialog-head">
+        <h2 id="tasks-title">Failed tasks</h2>
+        <button class="icon-btn" value="cancel" aria-label="Close">✕</button>
+      </header>
+      <ol id="tasks-list" class="attempts-list"></ol>
+    </form>
+  </dialog>
+
   <!-- Settings -->
   <dialog id="settings-dialog" class="dialog narrow">
     <form method="dialog" class="dialog-body" id="settings-form">

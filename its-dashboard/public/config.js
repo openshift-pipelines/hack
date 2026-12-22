@@ -29,6 +29,9 @@ export const CONFIG = {
   staleSnapshotMinutes: 20,
   // A test still "in progress" after this many hours is flagged as stuck.
   staleHours: 4,
+  // Tasks that only report that other tasks failed (they always fail along
+  // with them). Hidden from a failed cell's cause unless nothing else failed.
+  summaryTasks: ['verify-e2e-tests-status'],
   // Scenario types (suffix after the application name) left off the dashboard.
   hiddenTestTypes: ['enterprise-contract'],
 };

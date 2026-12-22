@@ -1,11 +1,14 @@
 // GitHub data loading, shared by the browser (live mode) and
 // generate-data.mjs (the snapshot published every 5 minutes by the
 // ITS Dashboard workflow). `gh(path)` is an authenticated GET returning JSON.
-import { releaseBranchesFromRefs, streamFromBranch } from './model.js';
+import { releaseBranchesFromRefs, streamFromBranch, failedTasksFromText } from './model.js';
 
-/** Keep only the check-run fields the dashboard uses. */
+/** Keep only the check-run fields the dashboard uses (the long task table in
+ * output.text is reduced to its failed tasks). */
 export function trimRun(r) {
+  const failed = failedTasksFromText(r.output?.text);
   return {
+    ...(failed.length ? { failed_tasks: failed } : {}),
     id: r.id,
     name: r.name,
     status: r.status,

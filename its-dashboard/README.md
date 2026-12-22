@@ -16,7 +16,14 @@ Contract scenarios on each OCP version.
 - Index build status per OCP, from the 5-minute snapshot (or within about a minute of the push in Live mode)
 - Every test scenario per OCP: acceptance, upgrade, plus any extra scenarios (e.g. ginkgo), discovered automatically. Enterprise Contract is hidden (`hiddenTestTypes` in `config.js`).
 - A link to the Konflux pipeline run for every cell, passed or failed
-- Attempt history: a rerun shows up as another attempt on the same cell
+- Attempt history: a rerun shows up as another attempt on the same cell; each
+  stream's header and tile count the reruns on that commit (hover for the most
+  re-run test)
+- Failed cells (tests and index builds) name the failed pipeline task(s) in one
+  line, e.g. `release-tests: tls · pac · metrics +2` or `build-images ×4`. The
+  summary task that fails whenever a test failed (`summaryTasks` in
+  `config.js`) is left out. One task links to its logs; several open a list
+  with a log link per task
 - A commit picker to look at older index commits; links can be shared (`#s=release-v1.23.x&c=<sha>`)
 - **Rerun ↗**: opens the run in Konflux to rerun that one scenario (see below)
 

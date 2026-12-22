@@ -77,6 +77,64 @@ export function columnMeta(key) {
   return { key, label: owner ? `${base} (${owner})` : base, order: owner ? 200 : 100 };
 }
 
+const OK_TASK = /^(succeeded|completed|skipped|running|pending|started)$/i;
+
+/**
+ * Failed pipeline tasks from a Konflux check run's output text, in table order
+ * (the first one is usually the cause). Two formats:
+ *   integration tests: | <a href=".../logs/<task>"><task></a> | 10m20s | suite | :x: Reason: StepFailed | ...
+ *   builds (PaC):      <td>🔴 Failed</td><td>8 minutes</td><td>[<task>](.../logs/<task>)</td>
+ * Returns [{ name, url, reason, duration }].
+ */
+export function failedTasksFromText(text) {
+  if (!text) return [];
+  const out = [];
+  for (const line of text.split('\n')) {
+    const m = /^\|\s*<a href="([^"]+)">([^<]+)<\/a>\s*\|\s*([^|]*)\|[^|]*\|\s*([^|]*)\|/.exec(line);
+    if (!m) continue;
+    const reason = (/Reason:\s*([A-Za-z]+)/.exec(m[4]) || [])[1] || '';
+    if (reason && !OK_TASK.test(reason)) out.push({ name: m[2].trim(), url: m[1], reason, duration: m[3].trim() });
+  }
+  const html = /<td>([^<]*)<\/td>\s*<td>([^<]*)<\/td>\s*<td>\s*\[([^\]]+)\]\(([^)\s]+)\)/g;
+  let h;
+  while ((h = html.exec(text))) {
+    const status = h[1].replace(/[^A-Za-z ]/g, '').trim();
+    if (status && !OK_TASK.test(status)) out.push({ name: h[3].trim(), url: h[4], reason: status, duration: h[2].trim() });
+  }
+  return out;
+}
+
+/**
+ * What to show for a failed cell's tasks:
+ *   causes  failed tasks without the summary tasks (unless only those failed),
+ *           repeats grouped: [{ name, url, reason, duration, count }]
+ *   label   one short line, e.g. "release-tests: tls · pac · metrics" or "build-images ×4"
+ *   more    causes not named in the label
+ */
+export function summarizeFailedTasks(tasks, { summaryTasks = [], maxShown = 3 } = {}) {
+  if (!tasks?.length) return { causes: [], label: '', more: 0 };
+  const summary = new Set(summaryTasks);
+  const real = tasks.filter((t) => !summary.has(t.name));
+  const grouped = [];
+  for (const t of real.length ? real : tasks) {
+    const g = grouped.find((x) => x.name === t.name);
+    if (g) g.count++;
+    else grouped.push({ ...t, count: 1 });
+  }
+  const shown = grouped.slice(0, maxShown);
+  const names = shown.map((t) => t.name);
+  let prefix = '';
+  if (names.length > 1) {
+    let p = names[0];
+    for (const n of names.slice(1)) while (!n.startsWith(p)) p = p.slice(0, -1);
+    prefix = p.slice(0, p.lastIndexOf('-') + 1);
+    if (prefix.length < 4 || names.some((n) => n.length === prefix.length)) prefix = '';
+  }
+  const part = (t) => `${t.name.slice(prefix.length)}${t.count > 1 ? ` ×${t.count}` : ''}`;
+  const label = (prefix ? `${prefix.slice(0, -1)}: ` : '') + shown.map(part).join(' · ');
+  return { causes: grouped, label, more: grouped.length - shown.length };
+}
+
 /**
  * Status of one check run.
  * Optional Konflux scenarios always conclude "neutral"; the real result is
@@ -147,6 +205,7 @@ function makeCell(attempts, now, staleHours, extra) {
     latest,
     status: classifyRun(latest, now, staleHours),
     url: latest.details_url || latest.html_url,
+    failedTasks: latest.failed_tasks || failedTasksFromText(latest.output?.text),
   };
 }
 
@@ -224,17 +283,36 @@ export function buildMatrix(runs, { now = Date.now(), staleHours = 4, commitTime
   return { rows: sorted, columns: cols, counts: countCells(sorted) };
 }
 
+/** Count keys, shared by countCells and the "All streams" totals. */
+export const COUNT_KEYS = ['pass', 'fail', 'warn', 'active', 'other', 'buildsDone', 'builds', 'total', 'reruns', 'rerunTests', 'buildReruns'];
+
+/**
+ * Status counts for one commit. Reruns: every attempt after the first on the
+ * same commit (Konflux posts a new check run per rerun or re-triggered build).
+ *   reruns      extra test attempts, summed over all scenarios
+ *   rerunTests  scenarios that needed more than one attempt
+ *   buildReruns extra index-build attempts
+ */
 export function countCells(rows) {
-  const counts = { pass: 0, fail: 0, warn: 0, active: 0, other: 0, buildsDone: 0, builds: 0, total: 0 };
+  const counts = Object.fromEntries(COUNT_KEYS.map((k) => [k, 0]));
+  counts.mostAttempts = null; // { ocp, column, attempts } of the most re-run scenario
   for (const r of rows) {
     if (r.build) {
       counts.builds++;
       if (!isActive(r.build.status)) counts.buildsDone++;
       if (r.build.status === 'fail' || r.build.status === 'cancelled') counts.fail++;
+      counts.buildReruns += r.build.attempts.length - 1;
     }
-    for (const cell of Object.values(r.tests)) {
+    for (const [column, cell] of Object.entries(r.tests)) {
       if (cell.kind === 'placeholder') continue;
       counts.total++;
+      if (cell.attempts.length > 1) {
+        counts.reruns += cell.attempts.length - 1;
+        counts.rerunTests++;
+        if (!counts.mostAttempts || cell.attempts.length > counts.mostAttempts.attempts) {
+          counts.mostAttempts = { ocp: r.ocp, column, attempts: cell.attempts.length };
+        }
+      }
       if (cell.status === 'pass') counts.pass++;
       else if (cell.status === 'fail' || cell.status === 'stale') counts.fail++;
       else if (cell.status === 'warn') counts.warn++;
