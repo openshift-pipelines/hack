@@ -30,7 +30,12 @@ Contract scenarios on each OCP version.
   4.20); each upgrade cell shows the expected upgrade path, from the operator's
   `project.yaml` versions (odd minor and a released channel → `z-stream
   1.24.4 → 1.24.5`, otherwise `minor 1.23 → 1.24.5`; next/nightly → no
-  upgrade source)
+  upgrade source). When the ITS workflow catches a test run while it is on the
+  cluster, it reads what the run actually used from its TaskRun results
+  (`extract-ocp-version`: architecture, FIPS, OCP stable/nightly payload;
+  `derive-channels`: upgrade source channel) and keeps it in the snapshot.
+  Those tags are solid; tags derived only from the rules are dashed
+  ("expected"), so pipeline changes show up as soon as a run is captured
 - A commit picker to look at older index commits; links can be shared (`#s=release-v1.23.x&c=<sha>`)
 - **Rerun ↗**: opens the run in Konflux to rerun that one scenario (see below)
 
