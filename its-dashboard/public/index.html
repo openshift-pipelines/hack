@@ -42,7 +42,13 @@
           <span>Live</span>
         </label>
       </span>
-      <a id="cm-standalone" class="standalone-link" href="component-monitor/" target="_blank" rel="noopener" hidden>Open standalone ↗</a>
+      <span class="its-only" id="cm-actions" hidden>
+        <span id="cm-updated" class="updated" aria-live="polite"></span>
+        <a id="cm-refresh-now" class="btn small" target="_blank" rel="noopener" title="Run the Component Monitor workflow in GitHub Actions to publish fresh data now">Refresh now ↗</a>
+        <button id="cm-reload" class="icon-btn" type="button" title="Reload data" aria-label="Reload data">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </span>
       <button id="theme-btn" class="icon-btn" type="button" title="Toggle theme" aria-label="Toggle theme">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v1.2M8 13.3v1.2M1.5 8h1.2M13.3 8h1.2M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
       </button>
@@ -86,7 +92,32 @@
   </div>
 
   <!-- Component Monitor tab: the existing page, embedded unchanged -->
-  <section id="components-view" class="components-view" hidden></section>
+  <section id="components-view" hidden>
+    <main>
+      <div id="cm-banner" class="banner" hidden></div>
+      <nav id="cm-tabs" class="stream-tabs" aria-label="Releases"></nav>
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <label class="check">
+            <input id="cm-attention" type="checkbox">
+            <span>Only rows needing attention</span>
+          </label>
+          <input id="cm-search" class="search" type="search" placeholder="Filter repos or images" aria-label="Filter repos or images">
+          <button id="cm-expand" class="btn small" type="button">Expand all</button>
+        </div>
+        <ul class="legend" aria-label="Legend">
+          <li><span class="ico t-good" data-icon="pass"></span>Passed / current</li>
+          <li><span class="ico t-critical" data-icon="fail"></span>Failed</li>
+          <li><span class="ico t-warning" data-icon="warn"></span>Warning / behind</li>
+          <li><span class="ico t-info" data-icon="running"></span>Running</li>
+          <li><span class="ico t-serious" data-icon="stale"></span>Stuck</li>
+          <li><span class="ico t-muted" data-icon="blocked"></span>Not in operator</li>
+        </ul>
+      </div>
+      <div id="cm-body"></div>
+    </main>
+    <footer class="footer"><span id="cm-source"></span></footer>
+  </section>
 
   <!-- Attempts popover -->
   <dialog id="attempts-dialog" class="dialog narrow">

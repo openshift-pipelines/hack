@@ -1,6 +1,8 @@
 import { CONFIG } from './config.js';
 import * as M from './model.js';
 import { listStreams, listIndexCommits, getCommit, listCheckRuns } from './github.js';
+import { esc, safeUrl, short, ICONS, ICON_FOR, icon, toast } from './ui.js';
+import { initComponents, showComponents, currentRelease } from './components.js';
 
 // ---------------------------------------------------------------------------
 // Environment & storage
@@ -36,42 +38,7 @@ const cellIndex = new Map(); // cellKey -> { cell, stream, row, column, sha, com
 // ---------------------------------------------------------------------------
 // Utilities
 // ---------------------------------------------------------------------------
-const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESC[c]);
-const safeUrl = (u) => (typeof u === 'string' && /^https:\/\//.test(u) ? u : null);
-const short = (sha) => (sha || '').slice(0, 7);
 const firstLine = (s) => (s || '').split('\n')[0].replace(/\s+/g, ' ').trim();
-
-const ICONS = {
-  pass: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M4.8 8.2l2.1 2.1 4.3-4.4" stroke="#fff" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  fail: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M5.5 5.5l5 5M10.5 5.5l-5 5" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/></svg>',
-  warn: '<svg viewBox="0 0 16 16"><path d="M8 1.2l7 12.6H1z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/><path d="M8 6v3.6" stroke="#0b0b0b" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.6" r=".95" fill="#0b0b0b"/></svg>',
-  running: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-opacity=".25" stroke-width="2"/><path d="M8 2a6 6 0 0 1 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
-  queued: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 4.8V8l2.2 1.4" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>',
-  stale: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M8 4.2v4.6" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/><circle cx="8" cy="11.4" r="1" fill="#fff"/></svg>',
-  cancelled: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.8 12.2l8.4-8.4" stroke="currentColor" stroke-width="1.6"/></svg>',
-  pending: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2.4 2.2"/></svg>',
-  blocked: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M5 8h6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
-  rerun: '<svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-};
-const ICON_FOR = {
-  pass: 'pass', fail: 'fail', warn: 'warn', running: 'running', queued: 'queued', stale: 'stale',
-  cancelled: 'cancelled', skipped: 'cancelled', neutral: 'pending',
-  'wait-build': 'pending', pending: 'pending', missing: 'pending', blocked: 'blocked',
-};
-function icon(status) {
-  const tone = M.STATUS[status]?.tone || 'none';
-  const spin = status === 'running' ? ' spin' : '';
-  return `<span class="ico t-${tone}${spin}" aria-hidden="true">${ICONS[ICON_FOR[status] || 'pending']}</span>`;
-}
-
-function toast(html, { error = false, ms = 6000 } = {}) {
-  const el = document.createElement('div');
-  el.className = `toast${error ? ' error' : ''}`;
-  el.innerHTML = html;
-  $('#toasts').append(el);
-  setTimeout(() => el.remove(), ms);
-}
 
 // ---------------------------------------------------------------------------
 // GitHub API (public, CORS-enabled). ETag caching: 304s are free.
@@ -250,26 +217,8 @@ function refreshIfStale() {
 document.addEventListener('visibilitychange', refreshIfStale);
 
 // ---------------------------------------------------------------------------
-// App tabs: ITS Monitor | Component Monitor (existing page, embedded)
+// App tabs: ITS Monitor | Component Monitor (components.js)
 // ---------------------------------------------------------------------------
-const CM_PATH = 'component-monitor/';
-
-async function ensureComponentFrame() {
-  const view = $('#components-view');
-  if (view.dataset.loaded) return;
-  view.dataset.loaded = '1';
-  let ok = false;
-  try { ok = (await fetch(`${CM_PATH}index.html`, { method: 'HEAD', cache: 'no-store' })).ok; } catch { /* offline */ }
-  if (!ok) {
-    view.innerHTML = '<div class="card empty">Component Monitor is not part of this preview. Run <code>make -C its-dashboard serve</code> to preview the full site.</div>';
-    return;
-  }
-  const frame = document.createElement('iframe');
-  frame.src = CM_PATH;
-  frame.title = 'Component Monitor';
-  view.append(frame);
-}
-
 function applyTab() {
   const its = state.tab === 'its';
   for (const a of document.querySelectorAll('.app-tab')) {
@@ -280,11 +229,10 @@ function applyTab() {
   $('#its-actions').hidden = !its;
   $('#settings-btn').hidden = !its;
   $('#components-view').hidden = its;
-  $('#cm-standalone').hidden = its;
+  $('#cm-actions').hidden = its;
   document.title = its ? 'ITS Monitor · OpenShift Pipelines' : 'Component Monitor · OpenShift Pipelines';
-  document.documentElement.style.setProperty('--topbar-h', `${$('.topbar').offsetHeight}px`);
+  showComponents(!its, state.cmRelease);
   if (its) refreshIfStale();
-  else ensureComponentFrame();
 }
 
 function setTab(tab) {
@@ -294,11 +242,12 @@ function setTab(tab) {
 }
 
 // ---------------------------------------------------------------------------
-// URL state: #s=<stream>&c=<sha>  |  #t=components
+// URL state: #s=<stream>&c=<sha>  |  #t=components&r=<release>
 // ---------------------------------------------------------------------------
 function readHash() {
   const p = new URLSearchParams(location.hash.slice(1));
   state.tab = p.get('t') === 'components' ? 'components' : 'its';
+  state.cmRelease = p.get('r') || null;
   state.view = p.get('s') || 'all';
   const c = p.get('c');
   if (c && /^[0-9a-f]{7,40}$/.test(c) && state.view !== 'all') state.pinnedSha[state.view] = c;
@@ -307,6 +256,7 @@ function writeHash() {
   const p = new URLSearchParams();
   if (state.tab === 'components') {
     p.set('t', 'components');
+    if (currentRelease()) p.set('r', currentRelease());
   } else if (state.view !== 'all') {
     p.set('s', state.view);
     if (state.pinnedSha[state.view]) p.set('c', state.pinnedSha[state.view]);
@@ -600,6 +550,8 @@ function hydrateLegend() {
 function init() {
   readHash();
   hydrateLegend();
+  initComponents();
+  window.addEventListener('cm:release', () => { state.cmRelease = currentRelease(); writeHash(); });
   $('#repo-link').href = `https://github.com/${CONFIG.operatorRepo}`;
   $('#repo-link').textContent = CONFIG.operatorRepo;
   $('#path-label').textContent = CONFIG.indexPath;
@@ -673,9 +625,6 @@ function init() {
   });
 
   window.addEventListener('hashchange', () => { readHash(); applyTab(); render(); });
-  window.addEventListener('resize', () => {
-    document.documentElement.style.setProperty('--topbar-h', `${$('.topbar').offsetHeight}px`);
-  });
   // Keep durations / "ago" fresh, but don't yank an open commit picker.
   setInterval(() => { if (state.tab === 'its' && !document.activeElement?.matches('.commit-select')) render(); }, 30e3);
 

@@ -28,7 +28,7 @@ data:
 
 ## test: unit tests for the data model (real check-run fixtures)
 test:
-	node --test test/model.test.mjs
+	node --test test/model.test.mjs test/components-model.test.mjs
 
 ## check: syntax-check the browser modules and the assemble script
 check:
@@ -36,6 +36,9 @@ check:
 	node --check public/model.js
 	node --check public/config.js
 	node --check public/github.js
+	node --check public/ui.js
+	node --check public/components.js
+	node --check public/components-model.js
 	node --check generate-data.mjs
 	bash -n assemble-site.sh
 

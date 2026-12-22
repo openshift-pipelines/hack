@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 """
-Generates release health dashboard data by comparing upstream commit SHAs
-against downstream head files, fetching build status from GitHub check runs,
-looking up image SHAs from project.yaml, and querying Konflux PipelineRun
-image SHAs via opc results CLI.
+Generates Component Monitor data (shown as a tab of the ITS dashboard) for
+every release in config/downstream/releases:
+
+- source sync: upstream branch head vs the downstream `head` file
+- build and Enterprise Contract status per image: the check runs Konflux posts
+  on the commit it last built (Component status `lastBuiltCommit`), falling
+  back to PipelineRuns on the cluster or in Tekton Results (opc)
+- what goes into the operator: the digest Konflux last built (Component status
+  `lastPromotedImage`, falling back to describing the PipelineRun) vs the digest
+  in the operator's project.yaml, plus any open update PR for that image
 """
 
 import argparse
@@ -35,7 +41,6 @@ DEFAULT_IMAGE_SUFFIX = "-rhel9"
 
 SKIP_REPOS_ALWAYS = {"operator-index", "tekton-assist"}
 SKIP_REPOS_BEFORE_1_22 = {"tekton-kueue", "multicluster-proxy-aae", "syncer-service"}
-ALLOWED_VERSIONS = {"1.23", "1.24", "next"}
 VERSION_1_22 = 1.22
 UPSTREAM_BRANCH_OVERRIDES = {
     "git-init": "main",
@@ -113,7 +118,7 @@ def load_repo_configs():
     return repos
 
 
-def compute_image_name(comp, repo_info):
+def compute_image_name(comp, repo_info, image_suffix=DEFAULT_IMAGE_SUFFIX):
     upstream = repo_info["upstream"]
     repo_no_prefix = repo_info["no_prefix_upstream"]
 
@@ -124,7 +129,7 @@ def compute_image_name(comp, repo_info):
             image_prefix += upstream_basename + "-"
 
     image_name = comp.get("name", "")
-    image_suffix = "" if comp.get("no_image_suffix", False) else DEFAULT_IMAGE_SUFFIX
+    image_suffix = "" if comp.get("no_image_suffix", False) else image_suffix
 
     return f"{image_prefix}{image_name}{image_suffix}"
 
@@ -133,8 +138,6 @@ def load_release_configs():
     releases = {}
     for filepath in sorted(glob.glob(str(RELEASES_DIR / "*.yaml"))):
         version_key = Path(filepath).stem
-        if version_key not in ALLOWED_VERSIONS:
-            continue
         with open(filepath) as f:
             data = yaml.safe_load(f)
         if not data:
@@ -144,6 +147,7 @@ def load_release_configs():
             "version": version,
             "release_tag": str(data.get("release-tag", "")),
             "code_freeze": data.get("code-freeze", False),
+            "image_suffix": data.get("image-suffix", DEFAULT_IMAGE_SUFFIX),
             "branches": data.get("branches", {}),
         }
     return releases
@@ -366,7 +370,9 @@ def pipelinerun_url(konflux_ui_url, pr_name, app_name, version,
     """Construct the Konflux UI URL for a PipelineRun."""
     if not konflux_ui_url or not pr_name or not app_name:
         return ""
-    versioned_app = f"{app_name}-{hyphenize(version)}"
+    # Konflux application names: openshift-pipelines-<app>-<version>
+    prefix = "" if app_name.startswith("openshift-pipelines-") else "openshift-pipelines-"
+    versioned_app = f"{prefix}{app_name}-{hyphenize(version)}"
     return (f"{konflux_ui_url}/ns/{namespace}/applications/"
             f"{versioned_app}/pipelineruns/{pr_name}")
 
@@ -584,6 +590,110 @@ def describe_pipelinerun(pr_name, namespace=KONFLUX_NAMESPACE):
 
 
 # ---------------------------------------------------------------------------
+# Konflux Component status, update PRs, check-run states
+# ---------------------------------------------------------------------------
+
+def list_konflux_components(namespace=KONFLUX_NAMESPACE):
+    """One call for the whole tenant: {component: {"image", "commit"}} from the
+    Component status (lastPromotedImage, lastBuiltCommit). Unlike PipelineRuns,
+    which Konflux prunes within minutes, this is always available."""
+    try:
+        result = subprocess.run(
+            ["oc", "get", "components", "-n", namespace, "-o", "json"],
+            capture_output=True, text=True, timeout=120,
+        )
+        if result.returncode != 0:
+            print(f"  [WARN] oc get components: {result.stderr.strip()[:200]}", file=sys.stderr)
+            return {}
+        out = {}
+        for item in json.loads(result.stdout).get("items", []):
+            st = item.get("status") or {}
+            out[item["metadata"]["name"]] = {
+                "image": st.get("lastPromotedImage", ""),
+                "commit": st.get("lastBuiltCommit", ""),
+            }
+        return out
+    except Exception as e:
+        print(f"  [WARN] oc get components: {e}", file=sys.stderr)
+        return {}
+
+
+def get_open_update_prs(downstream_org, branch, session):
+    """Open PRs against the operator branch, e.g. Konflux component updates
+    (head konflux/component-updates/...-<component>)."""
+    url = f"{GITHUB_API}/repos/{downstream_org}/operator/pulls"
+    prs = []
+    for page in range(1, 4):
+        try:
+            resp = session.get(url, headers=github_headers(),
+                               params={"state": "open", "base": branch, "per_page": 100, "page": page})
+        except requests.RequestException as e:
+            print(f"  [ERROR] operator PRs: {e}", file=sys.stderr)
+            break
+        if resp.status_code != 200:
+            print(f"  [WARN] operator PRs @{branch}: HTTP {resp.status_code}", file=sys.stderr)
+            break
+        batch = resp.json()
+        prs.extend(batch)
+        if len(batch) < 100:
+            break
+    return [{"number": p["number"], "url": p["html_url"], "title": p["title"],
+             "head": p.get("head", {}).get("ref", "")} for p in prs]
+
+
+def find_update_pr(update_prs, component_label):
+    for p in update_prs:
+        if p["head"].endswith(component_label) or f"update {component_label} " in p["title"] + " ":
+            return {"number": p["number"], "url": p["url"], "title": p["title"]}
+    return None
+
+
+def check_run_state(run):
+    """Konflux check run -> success | failure | warning | running | cancelled.
+    Optional integration scenarios (like EC) always conclude "neutral"; the
+    result is in the output title."""
+    if run.get("status") != "completed":
+        return "running"
+    conclusion = run.get("conclusion") or ""
+    if conclusion == "success":
+        return "success"
+    if conclusion in ("failure", "timed_out", "startup_failure"):
+        return "failure"
+    if conclusion == "cancelled":
+        return "cancelled"
+    title = ((run.get("output") or {}).get("title") or "").lower()
+    if "fail" in title or "error" in title:
+        return "failure"
+    if "warn" in title:
+        return "warning"
+    if "succe" in title or "pass" in title:
+        return "success"
+    return conclusion or "unknown"
+
+
+def pipelinerun_state(reason):
+    """PipelineRun condition reason -> the same states as check_run_state."""
+    r = (reason or "").lower()
+    if r in ("succeeded", "completed"):
+        return "success"
+    if r in ("running", "started", "pending", "resolvingtaskref", "resolvingpipelineref"):
+        return "running"
+    if "cancel" in r:
+        return "cancelled"
+    return "failure" if r else ""
+
+
+def latest_check_run(check_runs, match):
+    runs = [r for r in check_runs if match(r.get("name", ""))]
+    return max(runs, key=lambda r: (r.get("started_at") or "", r.get("id", 0)), default=None)
+
+
+def pipelinerun_name_from_url(url):
+    m = re.search(r"/pipelineruns?/([^/?#]+)", url or "")
+    return m.group(1) if m else ""
+
+
+# ---------------------------------------------------------------------------
 # Build status helpers
 # ---------------------------------------------------------------------------
 
@@ -595,19 +705,6 @@ def build_pipelinerun_name(repo_name, version, component_name):
 def build_component_label(repo_name, version, component_name):
     base = repo_name.rsplit("/", 1)[-1] if "/" in repo_name else repo_name
     return f"{hyphenize(base)}-{hyphenize(version)}-{hyphenize(component_name)}"
-
-
-def get_component_build_status(check_runs, repo_name, version, component_name):
-    expected_pr_name = build_pipelinerun_name(repo_name, version, component_name)
-    for cr in check_runs:
-        cr_name = cr.get("name", "")
-        if expected_pr_name in cr_name:
-            return {
-                "conclusion": cr.get("conclusion") or "",
-                "status": cr.get("status") or "",
-                "check_url": cr.get("html_url") or "",
-            }
-    return {"conclusion": "", "status": "", "check_url": ""}
 
 
 # ---------------------------------------------------------------------------
@@ -659,7 +756,15 @@ def main():
         konflux_ui_url = get_konflux_ui_url()
         print(f"Konflux UI URL: {konflux_ui_url}", file=sys.stderr)
 
+    konflux_components = {}
+    if args.enable_konflux:
+        konflux_components = list_konflux_components()
+        built = sum(1 for c in konflux_components.values() if c["image"])
+        print(f"Konflux components: {len(konflux_components)} ({built} with a built image)", file=sys.stderr)
+
     session = requests.Session()
+    github_requests = {"n": 0}
+    session.hooks["response"].append(lambda r, *a, **k: github_requests.__setitem__("n", github_requests["n"] + 1))
     result = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "downstream_org": downstream_org,
@@ -679,6 +784,8 @@ def main():
             downstream_org, ds_branch, session
         )
         print(f"  Found {len(project_yaml_entries)} entries in project.yaml", file=sys.stderr)
+        update_prs = get_open_update_prs(downstream_org, ds_branch, session)
+        print(f"  Found {len(update_prs)} open PR(s) on {downstream_org}/operator@{ds_branch}", file=sys.stderr)
 
         branches = release.get("branches", {})
         operator_entry = branches.get("operator", {})
@@ -731,81 +838,119 @@ def main():
                 in_sync = False
 
             ds_commit = get_downstream_commit_sha(downstream_org, downstream_repo, ds_branch, session)
-            check_runs = []
-            if ds_commit:
-                check_runs = get_check_runs(downstream_org, downstream_repo, ds_commit, session)
+            app_name = app_repo_map.get(config_key, "")
+            runs_by_commit = {}
+
+            def check_runs_for(sha):
+                if sha and sha not in runs_by_commit:
+                    runs_by_commit[sha] = get_check_runs(downstream_org, downstream_repo, sha, session)
+                return runs_by_commit.get(sha, [])
+
+            def konflux_link(url):
+                name = pipelinerun_name_from_url(url)
+                return pipelinerun_url(konflux_ui_url, name, app_name, version) or url
 
             component_builds = []
             for comp in repo_info["components"]:
                 comp_name = comp["name"]
                 comp_label = build_component_label(repo_name, version, comp_name)
-                build_info = get_component_build_status(check_runs, repo_name, version, comp_name)
-
-                image_name = compute_image_name(comp, repo_info)
+                image_name = compute_image_name(comp, repo_info, release["image_suffix"])
                 project_yaml_ref, project_yaml_digest, project_yaml_line_url = find_image_in_project_yaml(
                     image_name, project_yaml_entries, project_yaml_raw, project_yaml_blob_url
                 )
+                kc = konflux_components.get(comp_label, {})
+                built_image = kc.get("image", "")
+                built_commit = kc.get("commit", "")
+
+                # Check runs on the commit Konflux last built (the branch head
+                # often has no build, e.g. update-sources commits).
+                runs = check_runs_for(built_commit or ds_commit)
+                build_pr_name = build_pipelinerun_name(repo_name, version, comp_name)
+                build_run = latest_check_run(runs, lambda n: n.endswith(build_pr_name))
+                ec_run = latest_check_run(
+                    runs, lambda n: "enterprise-contract" in n and n.endswith(f"/ {comp_label}"))
 
                 build_entry = {
                     "component": comp_name,
                     "component_label": comp_label,
-                    "conclusion": build_info["conclusion"],
-                    "status": build_info["status"],
-                    "check_url": build_info["check_url"],
                     "image_name": image_name,
-                    "project_yaml_ref": project_yaml_ref,
-                    "project_yaml_digest": project_yaml_digest,
-                    "project_yaml_url": project_yaml_line_url,
-                    "konflux_image_url": "",
-                    "konflux_image_digest": "",
+                    "built_commit": built_commit,
+                    "built_source": "component" if built_image else "",
+                    "konflux_image_url": built_image.split("@")[0] if built_image else "",
+                    "konflux_image_digest": built_image.split("@", 1)[1] if "@" in built_image else "",
+                    "conclusion": "",
+                    "status": "",
+                    "check_url": "",
+                    "build_started_at": "",
+                    "build_completed_at": "",
+                    "build_source": "",
                     "konflux_pr_name": "",
                     "konflux_pr_url": "",
                     "ec_status": "",
                     "ec_pr_name": "",
                     "ec_pr_url": "",
+                    "ec_source": "",
+                    "project_yaml_ref": project_yaml_ref,
+                    "project_yaml_digest": project_yaml_digest,
+                    "project_yaml_url": project_yaml_line_url,
                     "digest_match": None,
+                    "update_pr": find_update_pr(update_prs, comp_label),
                 }
+                if build_run:
+                    url = build_run.get("details_url") or build_run.get("html_url") or ""
+                    build_entry.update(
+                        conclusion=check_run_state(build_run),
+                        status=build_run.get("status") or "",
+                        check_url=build_run.get("html_url") or "",
+                        build_started_at=build_run.get("started_at") or "",
+                        build_completed_at=build_run.get("completed_at") or "",
+                        build_source="github",
+                        konflux_pr_name=pipelinerun_name_from_url(url),
+                        konflux_pr_url=konflux_link(url),
+                    )
+                if ec_run:
+                    url = ec_run.get("details_url") or ec_run.get("html_url") or ""
+                    build_entry.update(
+                        ec_status=check_run_state(ec_run),
+                        ec_pr_name=pipelinerun_name_from_url(url),
+                        ec_pr_url=konflux_link(url),
+                        ec_source="github",
+                    )
 
-                if args.enable_konflux:
-                    print(f"    Listing PLRs for {comp_label}", file=sys.stderr)
+                # Fallback: PipelineRuns on the cluster or in Tekton Results.
+                if args.enable_konflux and (not build_run or not ec_run or not built_image):
                     latest_pr, ec_pr, all_prs = list_and_find_pr(comp_label)
-                    on_push_count = sum(1 for p in all_prs if "on-push" in p["name"])
-                    ec_count = sum(1 for p in all_prs if "enterprise-contract" in p["name"])
-                    print(f"      Found {len(all_prs)} PLR(s) ({on_push_count} on-push, {ec_count} EC)", file=sys.stderr)
-                    if latest_pr:
-                        comp_key = f"{config_key}/{comp_name}"
-                        build_entry["conclusion"] = latest_pr["status"].lower()
-                        build_entry["konflux_pr_name"] = latest_pr["name"]
-                        build_entry["konflux_pr_url"] = pipelinerun_url(
-                            konflux_ui_url, latest_pr["name"],
-                            app_repo_map.get(config_key, ""), version)
-                        print(f"      Latest on-push: {latest_pr['name']} -> {latest_pr['status']} (from {latest_pr['source']})", file=sys.stderr)
-                        if latest_pr["status"] == "Succeeded":
-                            describe_tasks[comp_key] = latest_pr["name"]
-                    else:
-                        print(f"      No on-push PLR found", file=sys.stderr)
-                    if ec_pr:
-                        build_entry["ec_status"] = ec_pr["status"]
-                        build_entry["ec_pr_name"] = ec_pr["name"]
-                        build_entry["ec_pr_url"] = pipelinerun_url(
-                            konflux_ui_url, ec_pr["name"],
-                            app_repo_map.get(config_key, ""), version)
-                        sha_info = f" (commit_sha={ec_pr.get('commit_sha', '')[:12]})" if ec_pr.get("commit_sha") else ""
-                        print(f"      Matched EC check: {ec_pr['name']} -> {ec_pr['status']}{sha_info}", file=sys.stderr)
-                    else:
-                        print(f"      No matching EC check PLR found", file=sys.stderr)
+                    print(f"    {comp_label}: fallback found {len(all_prs)} PLR(s)", file=sys.stderr)
+                    if latest_pr and not build_run:
+                        build_entry.update(
+                            conclusion=pipelinerun_state(latest_pr["status"]),
+                            build_source="pipelinerun",
+                            konflux_pr_name=latest_pr["name"],
+                            konflux_pr_url=pipelinerun_url(konflux_ui_url, latest_pr["name"], app_name, version),
+                        )
+                    if ec_pr and not ec_run:
+                        build_entry.update(
+                            ec_status=pipelinerun_state(ec_pr["status"]),
+                            ec_pr_name=ec_pr["name"],
+                            ec_pr_url=pipelinerun_url(konflux_ui_url, ec_pr["name"], app_name, version),
+                            ec_source="pipelinerun",
+                        )
+                    if latest_pr and not built_image and latest_pr["status"] == "Succeeded":
+                        describe_tasks[f"{config_key}/{comp_name}"] = latest_pr["name"]
 
+                if build_entry["project_yaml_digest"] and build_entry["konflux_image_digest"]:
+                    build_entry["digest_match"] = build_entry["project_yaml_digest"] == build_entry["konflux_image_digest"]
                 component_builds.append(build_entry)
 
-            conclusions = [cb["conclusion"] for cb in component_builds if cb["conclusion"]]
-            if not conclusions:
+            states = [cb["conclusion"] for cb in component_builds if cb["conclusion"]]
+            if not states:
                 build_status = "none"
-            elif all(c in ("success", "succeeded") for c in conclusions):
-                build_status = "success"
-            elif any(c in ("failure", "failed") for c in conclusions):
+            elif "failure" in states:
                 build_status = "failure"
-            elif any(c in ("pending", "in_progress", "running", "") for c in conclusions):
+            elif "running" in states:
                 build_status = "pending"
+            elif all(st == "success" for st in states):
+                build_status = "success"
             else:
                 build_status = "unknown"
 
@@ -829,6 +974,8 @@ def main():
                 "downstream_repo": f"{downstream_org}/{downstream_repo}",
                 "downstream_branch": ds_branch,
                 "head_sha": head_sha,
+                "branch_sha": ds_commit,
+                "branch_exists": bool(ds_commit),
                 "in_sync": in_sync,
                 "build_status": build_status,
                 "component_builds": component_builds,
@@ -867,6 +1014,7 @@ def main():
                         pr_data = describe_results[comp_key]
                         build_entry["konflux_image_url"] = pr_data.get("image_url", "")
                         build_entry["konflux_image_digest"] = pr_data.get("image_digest", "")
+                        build_entry["built_source"] = "pipelinerun"
                         build_entry["konflux_pr_name"] = pr_data.get("pipelinerun_name", "")
                         build_entry["konflux_pr_url"] = pipelinerun_url(
                             konflux_ui_url, pr_data.get("pipelinerun_name", ""),
@@ -885,7 +1033,10 @@ def main():
             "version": version,
             "release_tag": release["release_tag"],
             "code_freeze": release["code_freeze"],
+            "downstream_branch": ds_branch,
             "comp_yaml_url": comp_yaml_url,
+            "project_yaml_url": project_yaml_blob_url,
+            "open_operator_prs": len(update_prs),
             "components": components_data,
         }
 
@@ -911,7 +1062,7 @@ def main():
     with open(OUTPUT_FILE, "w") as f:
         json.dump(result, f, indent=2)
 
-    print(f"\nData written to {OUTPUT_FILE}", file=sys.stderr)
+    print(f"\nData written to {OUTPUT_FILE} ({github_requests['n']} GitHub API requests)", file=sys.stderr)
 
 
 if __name__ == "__main__":
