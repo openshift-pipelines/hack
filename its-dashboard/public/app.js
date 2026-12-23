@@ -282,7 +282,6 @@ function matrixFor(stream) {
   return M.buildMatrix(runs, {
     suffix: stream.suffix,
     staleHours: CONFIG.staleHours,
-    hiddenTypes: CONFIG.hiddenTestTypes,
     commitTime: commit?.date,
   });
 }
@@ -443,7 +442,7 @@ function rowHasProblem(r) {
 function rowHTML(stream, sha, commit, r, columns, now) {
   const appUrl = r.application ? `${CONFIG.konfluxUI}/ns/${CONFIG.namespace}/applications/${r.application}` : null;
   const rowRun = Object.values(r.tests).map((c) => runProfileOf(c)).find((x) => x?.arch);
-  const p = M.resolveProfile(M.testProfile(r.ocp, 'acceptance-tests-amd64', profileCtx(stream)), rowRun, stream.versions);
+  const p = M.resolveProfile(M.testProfile(r.ocp, 'acceptance', profileCtx(stream)), rowRun, stream.versions);
   const shape = `<span class="tags">${tagHTML(p.arch, p.source, `Hosted cluster compute architecture${p.nodeType ? ` (${p.nodeType})` : ''}`)}${p.fips ? tagHTML('FIPS', p.source, 'Cluster provisioned in FIPS mode') : ''}${p.ocpStream === 'nightly' ? tagHTML('OCP nightly', 'run', 'Pre-GA OCP: the cluster runs a nightly payload') : ''}</span>`;
   const th = `<th scope="row"><span class="ocp">${esc(r.ocp)}</span>${shape}${appUrl ? `<a class="ocp-sub" href="${esc(appUrl)}" target="_blank" rel="noopener" title="${esc(r.application)}">app ↗</a>` : ''}</th>`;
   const build = r.build
@@ -473,7 +472,7 @@ function profileTagsHTML(stream, row, column, cell) {
   if (column.key === 'build') return '';
   const ctx = profileCtx(stream);
   const p = M.resolveProfile(M.testProfile(row.ocp, column.key, ctx), runProfileOf(cell), stream.versions);
-  const rowRule = M.testProfile(row.ocp, 'acceptance-tests-amd64', ctx);
+  const rowRule = M.testProfile(row.ocp, 'acceptance', ctx);
   const tags = [];
   if (p.arch !== rowRule.arch || p.fips !== rowRule.fips) {
     tags.push(tagHTML(`${p.arch}${p.fips ? ' · FIPS' : ' · no FIPS'}`, p.source, 'Cluster shape of this scenario'));

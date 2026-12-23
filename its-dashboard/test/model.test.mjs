@@ -25,14 +25,18 @@ test('parseTestRun', () => {
   assert.equal(t.ocp, '4.22');
   assert.equal(t.scenario, 'openshift-pipelines-index-4-22-1-23-acceptance-tests-amd64');
   assert.equal(t.application, 'openshift-pipelines-index-4-22-1-23');
-  assert.equal(t.column, 'acceptance-tests-amd64');
+  assert.equal(t.column, 'acceptance');
+  assert.equal(t.type, 'acceptance-tests-amd64');
   assert.equal(t.suffix, '1-23');
+  assert.equal(columnMeta(t.column).label, 'Acceptance');
+  assert.equal(parseTestRun('Red Hat Konflux / openshift-pipelines-index-4-21-1-25-upgrade-tests-amd64 / operator-1-25-index-4-21').column, 'upgrade');
+  // Scenarios outside the two columns: parsed, but no column
   const n = parseTestRun('Red Hat Konflux / openshift-pipelines-index-5-0-nightly-enterprise-contract / operator-nightly-index-5-0');
   assert.equal(n.ocp, '5.0');
-  assert.equal(n.column, 'enterprise-contract');
-  const custom = parseTestRun('Red Hat Konflux / akshay-index-4-22-1-22-acceptance-tests-amd64 / operator-1-22-index-4-22');
-  assert.equal(custom.column, 'akshay:acceptance-tests-amd64');
-  assert.equal(columnMeta(custom.column).label, 'Acceptance (akshay)');
+  assert.equal(n.column, null);
+  for (const extra of ['openshift-pipelines-index-4-22-1-24-acceptance-tests-ginkgo', 'openshift-pipelines-index-4-22-nightly-ginkgo-tests-amd64', 'akshay-index-4-22-1-22-acceptance-tests-amd64']) {
+    assert.equal(parseTestRun(`Red Hat Konflux / ${extra} / operator-x-index-4-22`).column, null, extra);
+  }
 });
 
 test('classifyRun maps neutral optional scenarios by title', () => {
@@ -52,17 +56,17 @@ test('release 1.23 matrix: latest attempt wins, reruns counted', () => {
   const now = Date.parse('2026-12-22T06:40:00Z');
   const { rows, columns } = buildMatrix(runs, { now, suffix: '1-23', commitTime: '2026-12-22T05:35:49Z' });
   assert.deepEqual(rows.map((r) => r.ocp), ['4.14', '4.16', '4.18', '4.19', '4.20', '4.21', '4.22']);
-  assert.deepEqual(columns.map((c) => c.key), ['acceptance-tests-amd64', 'upgrade-tests-amd64', 'enterprise-contract']);
+  assert.deepEqual(columns.map((c) => c.key), ['acceptance', 'upgrade']);
   const r420 = rows.find((r) => r.ocp === '4.20');
   assert.equal(r420.build.status, 'pass');
   assert.equal(r420.build.component, 'operator-1-23-index-4-20');
-  const upg = r420.tests['upgrade-tests-amd64'];
+  const upg = r420.tests.upgrade;
   assert.equal(upg.attempts.length, 2, 'rerun creates a second check run');
   assert.equal(upg.latest.id, 157408815015, 'newest attempt is the rerun');
   assert.equal(upg.status, 'fail');
   assert.equal(upg.attempts[1].status, 'fail');
   assert.equal(upg.application, 'openshift-pipelines-index-4-20-1-23');
-  assert.equal(rows.find((r) => r.ocp === '4.21').tests['enterprise-contract'].status, 'warn');
+  assert.equal(rows.find((r) => r.ocp === '4.21').tests['enterprise-contract'], undefined, 'EC not shown');
   const cfg = { konfluxUI: 'https://ui', namespace: 'ns' };
   assert.equal(konfluxRunUrl(upg.url, upg.application, cfg),
     'https://ui/ns/ns/applications/openshift-pipelines-index-4-20-1-23/pipelineruns/' + upg.url.split('/').pop());
@@ -73,17 +77,17 @@ test('release 1.23 matrix: latest attempt wins, reruns counted', () => {
 test('countCells counts reruns per commit', () => {
   // Fixture: the 4.20 and 4.22 upgrade tests were each rerun once on this commit.
   const runs = fixture('release-1-23');
-  const { counts } = buildMatrix(runs, { suffix: '1-23', hiddenTypes: ['enterprise-contract'], now: Date.parse('2026-12-22T07:30:00Z') });
+  const { counts } = buildMatrix(runs, { suffix: '1-23', now: Date.parse('2026-12-22T07:30:00Z') });
   assert.equal(counts.reruns, 2);
   assert.equal(counts.rerunTests, 2);
   assert.equal(counts.buildReruns, 0);
-  assert.deepEqual(counts.mostAttempts, { ocp: '4.20', column: 'upgrade-tests-amd64', attempts: 2 });
+  assert.deepEqual(counts.mostAttempts, { ocp: '4.20', column: 'upgrade', attempts: 2 });
   // A third attempt on one scenario: 3 reruns over 2 tests, and it becomes the "most".
   const extra = { ...runs.find((r) => r.name.includes('4-22-1-23-upgrade')), id: 1, started_at: '2026-12-22T07:00:00Z' };
-  const more = buildMatrix([...runs, extra], { suffix: '1-23', hiddenTypes: ['enterprise-contract'] }).counts;
+  const more = buildMatrix([...runs, extra], { suffix: '1-23' }).counts;
   assert.equal(more.reruns, 3);
   assert.equal(more.rerunTests, 2);
-  assert.deepEqual(more.mostAttempts, { ocp: '4.22', column: 'upgrade-tests-amd64', attempts: 3 });
+  assert.deepEqual(more.mostAttempts, { ocp: '4.22', column: 'upgrade', attempts: 3 });
   // Build reruns are counted separately.
   const build = { ...runs.find((r) => r.name.endsWith('operator-1-23-index-4.14-on-push')), id: 2 };
   assert.equal(buildMatrix([...runs, build], { suffix: '1-23' }).counts.buildReruns, 1);
@@ -156,19 +160,25 @@ test('cells expose the failed tasks of their latest attempt', () => {
     failed_tasks: [{ name: 'release-tests-pre-upgrade', url: 'https://ui/l', reason: 'StepFailed', duration: '10m' }],
   }];
   const { rows } = buildMatrix(runs, { suffix: '1-23' });
-  assert.equal(rows[0].tests['upgrade-tests-amd64'].failedTasks[0].name, 'release-tests-pre-upgrade');
+  assert.equal(rows[0].tests.upgrade.failedTasks[0].name, 'release-tests-pre-upgrade');
 });
 
-test('hiddenTypes drops Enterprise Contract from columns and counts', () => {
+test('only the Acceptance and Upgrade columns, other scenarios left off', () => {
   const runs = fixture('release-1-23');
   const now = Date.parse('2026-12-22T06:40:00Z');
-  const all = buildMatrix(runs, { now, suffix: '1-23' });
-  const noEc = buildMatrix(runs, { now, suffix: '1-23', hiddenTypes: ['enterprise-contract'] });
-  assert.deepEqual(noEc.columns.map((c) => c.key), ['acceptance-tests-amd64', 'upgrade-tests-amd64']);
-  for (const r of noEc.rows) assert.equal(r.tests['enterprise-contract'], undefined);
-  assert.equal(all.counts.warn > 0, true, 'EC warnings exist in the fixture');
-  assert.equal(noEc.counts.warn, 0);
-  assert.equal(noEc.counts.total, all.counts.total - noEc.rows.length);
+  assert.ok(runs.some((r) => r.name.includes('-enterprise-contract')), 'EC runs exist in the fixture');
+  const run = (scenario) => ({
+    id: 1, name: `Red Hat Konflux / ${scenario} / operator-1-23-index-4-22`, status: 'completed', conclusion: 'failure',
+    started_at: '2026-12-22T06:00:00Z', completed_at: '2026-12-22T06:30:00Z', details_url: 'https://ui/x', output: { title: 'Failed', summary: '' },
+  });
+  const extras = [run('openshift-pipelines-index-4-22-1-23-acceptance-tests-ginkgo'), run('akshay-index-4-22-1-23-upgrade-tests-amd64')];
+  const base = buildMatrix(runs, { now, suffix: '1-23' });
+  const m = buildMatrix([...runs, ...extras], { now, suffix: '1-23' });
+  assert.deepEqual(m.columns.map((c) => c.label), ['Acceptance', 'Upgrade']);
+  for (const r of m.rows) assert.deepEqual(Object.keys(r.tests).sort(), ['acceptance', 'upgrade']);
+  assert.equal(m.counts.warn, 0, 'EC warnings not counted');
+  assert.deepEqual(m.counts, base.counts, 'extra scenarios change nothing');
+  assert.equal(m.counts.total, m.rows.length * 2);
 });
 
 test('nightly matrix: failed builds block tests', () => {
@@ -176,11 +186,11 @@ test('nightly matrix: failed builds block tests', () => {
   const { rows } = buildMatrix(runs, { now: Date.parse('2026-12-08T12:00:00Z'), suffix: 'nightly', commitTime: '2026-12-08T08:00:59Z' });
   const r414 = rows.find((r) => r.ocp === '4.14');
   assert.equal(r414.build.status, 'fail');
-  assert.equal(r414.tests['acceptance-tests-amd64'].kind, 'placeholder');
-  assert.equal(r414.tests['acceptance-tests-amd64'].status, 'blocked');
+  assert.equal(r414.tests.acceptance.kind, 'placeholder');
+  assert.equal(r414.tests.acceptance.status, 'blocked');
   const r50 = rows.find((r) => r.ocp === '5.0');
   assert.equal(r50.build.status, 'pass');
-  assert.equal(r50.tests['acceptance-tests-amd64'].status, 'fail');
+  assert.equal(r50.tests.acceptance.status, 'fail');
 });
 
 test('next matrix parses', () => {
@@ -209,7 +219,7 @@ test('buildSnapshot: streams, commits, runs for the newest N commits', async () 
   assert.equal(snap.generatedAt, '2026-12-22T06:00:00.000Z');
   // trimmed runs still classify and parse the same
   const { rows } = buildMatrix(snap.runs.a1, { suffix: '1-23', now: Date.parse('2026-12-22T06:40:00Z') });
-  assert.equal(rows.find((r) => r.ocp === '4.20').tests['upgrade-tests-amd64'].status, 'fail');
+  assert.equal(rows.find((r) => r.ocp === '4.20').tests.upgrade.status, 'fail');
   assert.equal(calls.filter((p) => p.includes('/check-runs')).length, 2 * 2, '2 streams x 2 commits');
 });
 
@@ -247,17 +257,16 @@ test('testProfile mirrors the pipeline rules', () => {
   const v125 = { current: '1.25.0', previous: '1.24.4', channel: 'pipelines-1.25' };
   const rel = (versions) => ({ versions, release: true });
   // arch by OCP minor parity, FIPS for <= 4.20
-  assert.deepEqual(testProfile('4.21', 'acceptance-tests-amd64', rel(v124)), { arch: 'arm64', archForced: false, fips: false });
-  assert.deepEqual(testProfile('4.20', 'acceptance-tests-amd64', rel(v124)), { arch: 'amd64', archForced: false, fips: true });
+  assert.deepEqual(testProfile('4.21', 'acceptance', rel(v124)), { arch: 'arm64', fips: false });
+  assert.deepEqual(testProfile('4.20', 'acceptance', rel(v124)), { arch: 'amd64', fips: true });
   // upgrades: odd + released channel -> z-stream; even -> minor; unreleased -> minor
-  assert.deepEqual(testProfile('4.21', 'upgrade-tests-amd64', rel(v124)).upgrade, { kind: 'z-stream', from: '1.24.4', to: '1.24.5' });
-  assert.deepEqual(testProfile('4.22', 'upgrade-tests-amd64', rel(v124)).upgrade, { kind: 'minor', from: '1.23', to: '1.24.5' });
-  assert.deepEqual(testProfile('4.21', 'upgrade-tests-amd64', rel(v125)).upgrade, { kind: 'minor', from: '1.24', to: '1.25.0' });
+  assert.deepEqual(testProfile('4.21', 'upgrade', rel(v124)).upgrade, { kind: 'z-stream', from: '1.24.4', to: '1.24.5' });
+  assert.deepEqual(testProfile('4.22', 'upgrade', rel(v124)).upgrade, { kind: 'minor', from: '1.23', to: '1.24.5' });
+  assert.deepEqual(testProfile('4.21', 'upgrade', rel(v125)).upgrade, { kind: 'minor', from: '1.24', to: '1.25.0' });
   // next/nightly: no derivable source
-  assert.deepEqual(testProfile('4.21', 'upgrade-tests-amd64', { versions: { current: '5.0.5-933' }, release: false }).upgrade, { kind: 'none' });
-  // OCP 5.0 arm64 scenario forces arm64 and turns FIPS off
-  assert.deepEqual(testProfile('5.0', 'acceptance-tests-arm64', rel(v124)), { arch: 'arm64', archForced: true, fips: false });
-  assert.equal(testProfile('5.0', 'acceptance-tests-amd64', rel(v124)).fips, true, 'the pipelines only compare the minor (0 <= 20)');
+  assert.deepEqual(testProfile('4.21', 'upgrade', { versions: { current: '5.0.5-933' }, release: false }).upgrade, { kind: 'none' });
+  assert.equal(testProfile('5.0', 'acceptance', rel(v124)).fips, true, 'the pipelines only compare the minor (0 <= 20)');
+  assert.equal(testProfile('4.22', 'acceptance', rel(v124)).upgrade, undefined);
 });
 
 test('runProfilesFromTaskRuns reads extract-ocp-version and derive-channels results', () => {
@@ -281,7 +290,7 @@ test('mergeProfiles keeps earlier captures for runs still referenced', () => {
 
 test('resolveProfile prefers what the run used', () => {
   const v = { current: '1.24.5', previous: '1.24.4', channel: 'pipelines-1.24' };
-  const rule = testProfile('4.21', 'upgrade-tests-amd64', { versions: v, release: true });
+  const rule = testProfile('4.21', 'upgrade', { versions: v, release: true });
   assert.equal(resolveProfile(rule, null, v).source, 'rules');
   assert.equal(resolveProfile(rule, null, v).upgrade.source, 'rules');
   // the run fell back to a minor upgrade (channel not released on redhat-operators yet)
@@ -290,7 +299,7 @@ test('resolveProfile prefers what the run used', () => {
   assert.deepEqual(run.upgrade, { kind: 'minor', from: '1.23', to: '1.24.5', source: 'run' });
   assert.deepEqual(resolveProfile(rule, { previousChannel: 'pipelines-1.24' }, v).upgrade, { kind: 'z-stream', from: '1.24', to: '1.24.5', source: 'run' });
   // a pipeline change shows up as soon as a run is captured (here: FIPS turned on)
-  assert.equal(resolveProfile(testProfile('4.22', 'acceptance-tests-amd64', {}), { arch: 'amd64', fips: true }, v).fips, true);
+  assert.equal(resolveProfile(testProfile('4.22', 'acceptance', {}), { arch: 'amd64', fips: true }, v).fips, true);
 });
 
 test('streams', () => {

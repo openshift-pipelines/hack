@@ -14,7 +14,11 @@ rebuilds the index images and then runs the acceptance, upgrade and Enterprise
 Contract scenarios on each OCP version.
 
 - Index build status per OCP, from the 5-minute snapshot (or within about a minute of the push in Live mode)
-- Every test scenario per OCP: acceptance, upgrade, plus any extra scenarios (e.g. ginkgo), discovered automatically. Enterprise Contract is hidden (`hiddenTestTypes` in `config.js`).
+- Two test columns per OCP: **Acceptance** and **Upgrade**, from each stream's
+  `openshift-pipelines-index-<ocp>-<stream>-{acceptance,upgrade}-tests-<arch>`
+  scenarios. hack's ITS templates point 1.23 at the operator's plain pipeline
+  files and later releases at the `-ginkgo` ones; that is internal and not
+  shown. Other scenarios (Enterprise Contract, extra or personal ones) are left off.
 - A link to the Konflux pipeline run for every cell, passed or failed
 - Attempt history: a rerun shows up as another attempt on the same cell; each
   stream's header and tile count the reruns on that commit (hover for the most
@@ -25,7 +29,8 @@ Contract scenarios on each OCP version.
   `config.js`) is left out. One task links to its logs; several open a list
   with a log link per task
 - Test profile tags, derived the same way as the operator's test pipelines
-  (`.konflux/tekton/*-test[-ginkgo]-pipeline.yaml`): each OCP row shows the
+  (`.konflux/tekton/*-test-pipeline.yaml` for 1.23, `*-test-ginkgo-pipeline.yaml`
+  for later releases; both use the same rules): each OCP row shows the
   cluster architecture (odd OCP minor → arm64, even → amd64) and FIPS (OCP ≤
   4.20); each upgrade cell shows the expected upgrade path, from the operator's
   `project.yaml` versions (odd minor and a released channel → `z-stream

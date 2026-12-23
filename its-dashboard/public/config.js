@@ -32,6 +32,4 @@ export const CONFIG = {
   // Tasks that only report that other tasks failed (they always fail along
   // with them). Hidden from a failed cell's cause unless nothing else failed.
   summaryTasks: ['verify-e2e-tests-status'],
-  // Scenario types (suffix after the application name) left off the dashboard.
-  hiddenTestTypes: ['enterprise-contract'],
 };

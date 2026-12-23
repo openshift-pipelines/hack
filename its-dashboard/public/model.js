@@ -2,17 +2,17 @@
 // per-OCP matrix of build + integration-test cells. No DOM, no fetch, so it
 // can be unit-tested with Node (see test/model.test.mjs).
 
-// Columns that are always shown, even before any test has reported.
-export const DEFAULT_COLUMNS = ['acceptance-tests-amd64', 'upgrade-tests-amd64'];
-
-const KNOWN_COLUMNS = {
-  'acceptance-tests-amd64': { label: 'Acceptance', order: 10 },
-  'upgrade-tests-amd64': { label: 'Upgrade', order: 20 },
-  'acceptance-tests-arm64': { label: 'Acceptance arm64', order: 30 },
-  'upgrade-tests-arm64': { label: 'Upgrade arm64', order: 35 },
-  'acceptance-tests-ginkgo': { label: 'Acceptance ginkgo', order: 40 },
-  'enterprise-contract': { label: 'Enterprise Contract', order: 90 },
-};
+// The two test columns. Every stream runs one acceptance and one upgrade
+// scenario per OCP (openshift-pipelines-index-<ocp>-<stream>-{acceptance,upgrade}-tests-<arch>).
+// hack's ITS templates point them at the operator's plain pipeline files for
+// 1.23 and at the -ginkgo ones for later releases; that is internal and not
+// shown. Other scenarios (Enterprise Contract, extra or personal ones) are
+// left off.
+export const TEST_COLUMNS = [
+  { key: 'acceptance', label: 'Acceptance' },
+  { key: 'upgrade', label: 'Upgrade' },
+];
+const TEST_SCENARIO = /^(acceptance|upgrade)-tests-(?:amd64|arm64|ppc64le|s390x)$/;
 
 /** Stream descriptor for an operator branch: nightly, next, release-vX.Y.x */
 export function streamFromBranch(branch) {
@@ -64,17 +64,14 @@ export function parseTestRun(name) {
     component,
     suffix,
     type,
-    column: prefix === 'openshift-pipelines' ? type : `${prefix}:${type}`,
+    // 'acceptance' | 'upgrade', or null for a scenario not shown
+    column: (prefix === 'openshift-pipelines' && TEST_SCENARIO.exec(type)?.[1]) || null,
     application: `openshift-pipelines-index-${maj}-${min}-${suffix}`,
   };
 }
 
 export function columnMeta(key) {
-  if (KNOWN_COLUMNS[key]) return { key, ...KNOWN_COLUMNS[key] };
-  const [owner, type] = key.includes(':') ? key.split(':') : [null, key];
-  const base = KNOWN_COLUMNS[type]?.label
-    || type.replace(/-tests?/g, '').split('-').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
-  return { key, label: owner ? `${base} (${owner})` : base, order: owner ? 200 : 100 };
+  return TEST_COLUMNS.find((c) => c.key === key) || { key, label: key };
 }
 
 const OK_TASK = /^(succeeded|completed|skipped|running|pending|started)$/i;
@@ -213,8 +210,7 @@ function makeCell(attempts, now, staleHours, extra) {
  * Build the matrix for one commit.
  * @returns {{rows: Array, columns: Array, counts: object}}
  */
-export function buildMatrix(runs, { now = Date.now(), staleHours = 4, commitTime = null, suffix = null, hiddenTypes = [] } = {}) {
-  const hidden = new Set(hiddenTypes);
+export function buildMatrix(runs, { now = Date.now(), staleHours = 4, commitTime = null, suffix = null } = {}) {
   const rows = new Map();
   const row = (ocp) => {
     if (!rows.has(ocp)) rows.set(ocp, { ocp, build: null, tests: {}, application: null, component: null });
@@ -222,7 +218,6 @@ export function buildMatrix(runs, { now = Date.now(), staleHours = 4, commitTime
   };
   const buildAttempts = new Map();
   const testAttempts = new Map();
-  const columns = new Set(DEFAULT_COLUMNS);
 
   for (const run of runs) {
     const b = parseBuildRun(run.name);
@@ -234,11 +229,10 @@ export function buildMatrix(runs, { now = Date.now(), staleHours = 4, commitTime
       continue;
     }
     const t = parseTestRun(run.name);
-    if (t && (!suffix || t.suffix === suffix) && !hidden.has(t.type)) {
+    if (t && t.column && (!suffix || t.suffix === suffix)) {
       const r = row(t.ocp);
       r.application = t.application;
       r.component = r.component || t.component;
-      columns.add(t.column);
       const key = `${t.ocp}|${t.column}`;
       if (!testAttempts.has(key)) testAttempts.set(key, { meta: t, runs: [] });
       testAttempts.get(key).runs.push(run);
@@ -258,7 +252,7 @@ export function buildMatrix(runs, { now = Date.now(), staleHours = 4, commitTime
     });
   }
 
-  const cols = [...columns].map(columnMeta).sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
+  const cols = TEST_COLUMNS;
 
   // Fill placeholders for tests that have not reported yet.
   const ageH = commitTime ? (now - Date.parse(commitTime)) / 3600e3 : 0;
@@ -375,8 +369,9 @@ export function timeAgo(iso, now = Date.now()) {
 
 // ---------------------------------------------------------------------------
 // Test profile: what each scenario runs against. Mirrors the rules in the
-// operator's .konflux/tekton/{acceptance,upgrade}-test[-ginkgo]-pipeline.yaml
-// (task extract-ocp-version and, for upgrades, derive-channels).
+// operator's .konflux/tekton/{acceptance,upgrade}-test-pipeline.yaml (1.23)
+// and -ginkgo-pipeline.yaml (later releases), which agree on them (task
+// extract-ocp-version and, for upgrades, derive-channels).
 // ---------------------------------------------------------------------------
 
 /** versions.current / previous / channel from the operator's project.yaml text. */
@@ -391,11 +386,9 @@ export function parseOperatorVersions(text) {
 const minorOf = (v) => (/^(\d+)\.(\d+)/.exec(v || '') || []).slice(1, 3).join('.');
 
 /**
- * Cluster shape and upgrade path of one scenario on one OCP version.
- *   arch     odd OCP minor -> arm64, even -> amd64; the OCP 5.x *-arm64
- *            scenario forces arm64 (CLUSTER_ARCH_OVERRIDE)
- *   fips     on for OCP minors <= 20 (the pipelines only look at the minor);
- *            off for that forced arm64 shape (FIPS_OVERRIDE=false)
+ * Cluster shape and upgrade path of one test column on one OCP version.
+ *   arch     odd OCP minor -> arm64, even -> amd64
+ *   fips     on for OCP minors <= 20 (the pipelines only look at the minor)
  *   upgrade  (upgrade scenarios) even OCP minor: minor upgrade from the
  *            previous channel; odd: z-stream within the channel when it has a
  *            released head (project.yaml previous is the same minor), else
@@ -403,11 +396,9 @@ const minorOf = (v) => (/^(\d+)\.(\d+)/.exec(v || '') || []).slice(1, 3).join('.
  *            next/nightly need PRE_UPGRADE_CHANNEL set on the scenario.
  */
 export function testProfile(ocp, column, { versions = null, release = false } = {}) {
-  const [maj, min] = ocp.split('.').map(Number);
-  const forced = maj >= 5 && /-arm64$/.test(column);
-  const arch = forced || min % 2 === 1 ? 'arm64' : 'amd64';
-  const profile = { arch, archForced: forced, fips: !forced && min <= 20 };
-  if (!/^upgrade-tests/.test(column)) return profile;
+  const min = Number(ocp.split('.')[1]);
+  const profile = { arch: min % 2 === 1 ? 'arm64' : 'amd64', fips: min <= 20 };
+  if (column !== 'upgrade') return profile;
   const cur = versions?.current;
   const curMinor = minorOf(cur);
   if (!release) {
