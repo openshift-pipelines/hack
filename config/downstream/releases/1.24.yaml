@@ -44,4 +44,4 @@ branches:
     upstream: release-v0.81.x
   tektoncd-hub:
     upstream: release-v1.24.2
-advisory-type: RHEA
+advisory-type: RHSA
