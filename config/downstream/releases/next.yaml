@@ -23,11 +23,11 @@ branches:
   tektoncd-cli:
     upstream: release-v0.47.x
   tektoncd-hub:
-    upstream: release-v1.24.9
+    upstream: release-v1.24.10
   operator:
     upstream: main
   tektoncd-pipeline:
-    upstream: release-v1.19.x
+    upstream: release-v1.20.x
   tektoncd-pruner:
     upstream: release-v0.4.x
   tektoncd-results:
